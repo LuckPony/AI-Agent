@@ -1,0 +1,35 @@
+[
+  {"id": 1, "category": "relative_time", "text": "明天上午10点和导师开组会，地点在科研楼302", "expect_event": true, "relative_day_offset": 1, "is_duplicate": false},
+  {"id": 2, "category": "relative_time", "text": "后天下午3点提交中期答辩PPT初稿", "expect_event": true, "relative_day_offset": 2, "is_duplicate": false},
+  {"id": 3, "category": "relative_time", "text": "大后天晚上8点前把实验对比表格发到群里", "expect_event": true, "relative_day_offset": 3, "is_duplicate": false},
+  {"id": 4, "category": "relative_weekday", "text": "下周一早上9点半实验室例会汇报本周进度", "expect_event": true, "week_offset": 1, "weekday": 0, "is_duplicate": false},
+  {"id": 5, "category": "relative_weekday", "text": "下周三下午2点参加技术一面（腾讯会议）", "expect_event": true, "week_offset": 1, "weekday": 2, "is_duplicate": false},
+  {"id": 6, "category": "relative_weekday", "text": "下周五下午5点前提交实习周报", "expect_event": true, "week_offset": 1, "weekday": 4, "is_duplicate": false},
+  {"id": 7, "category": "relative_weekday", "text": "下周二上午11点找师兄对齐渗透测试数据集格式", "expect_event": true, "week_offset": 1, "weekday": 1, "is_duplicate": false},
+  {"id": 8, "category": "relative_weekday", "text": "下周四下午4点半在二楼会议室做安全架构评审", "expect_event": true, "week_offset": 1, "weekday": 3, "is_duplicate": false},
+  {"id": 9, "category": "relative_weekday", "text": "下周六上午10点去图书馆还借阅的论文资料", "expect_event": true, "week_offset": 1, "weekday": 5, "is_duplicate": false},
+  {"id": 10, "category": "relative_weekday", "text": "下周日晚上7点整理下周工作计划和报销发票", "expect_event": true, "week_offset": 1, "weekday": 6, "is_duplicate": false},
+  {"id": 11, "category": "relative_time", "text": "今晚9点检查GPU服务器上强化学习训练loss曲线", "expect_event": true, "relative_day_offset": 0, "is_duplicate": false},
+  {"id": 12, "category": "relative_time", "text": "明天下午2点半到4点给本科生做助教答疑", "expect_event": true, "relative_day_offset": 1, "is_duplicate": false},
+
+  {"id": 13, "category": "duplicate", "text": "明天上午10点和导师开组会，地点在科研楼302", "expect_event": true, "relative_day_offset": 1, "is_duplicate": true},
+  {"id": 14, "category": "duplicate", "text": "后天下午3点提交中期答辩PPT初稿", "expect_event": true, "relative_day_offset": 2, "is_duplicate": true},
+  {"id": 15, "category": "duplicate", "text": "下周一早上9点半实验室例会汇报本周进度", "expect_event": true, "week_offset": 1, "weekday": 0, "is_duplicate": true},
+  {"id": 16, "category": "duplicate", "text": "下周三下午2点参加技术一面（腾讯会议）", "expect_event": true, "week_offset": 1, "weekday": 2, "is_duplicate": true},
+  {"id": 17, "category": "duplicate", "text": "下周五下午5点前提交实习周报", "expect_event": true, "week_offset": 1, "weekday": 4, "is_duplicate": true},
+  {"id": 18, "category": "duplicate", "text": "今晚9点检查GPU服务器上强化学习训练loss曲线", "expect_event": true, "relative_day_offset": 0, "is_duplicate": true},
+
+  {"id": 19, "category": "noise_chat", "text": "今天写代码写得好累啊，感觉咖啡都不管用了", "expect_event": false, "is_duplicate": false},
+  {"id": 20, "category": "noise_chat", "text": "谢谢提醒，辛苦了！", "expect_event": false, "is_duplicate": false},
+  {"id": 21, "category": "noise_query", "text": "帮我看看明天都有什么安排？", "expect_event": false, "is_duplicate": false},
+  {"id": 22, "category": "past_time", "text": "昨天下午3点已经和导师汇报完了", "expect_event": false, "is_duplicate": false},
+  {"id": 23, "category": "vague_task", "text": "有空的时候顺手把报销单整理一下", "expect_event": true, "is_duplicate": false},
+  {"id": 24, "category": "vague_task", "text": "记得买一盒新的白板笔", "expect_event": true, "is_duplicate": false},
+
+  {"id": 25, "category": "forwarded_msg", "text": "【教务通知】请各位研究生务必于后天下午5点前在研究生管理系统完成开题报告定稿上传，逾期系统将自动关闭。", "expect_event": true, "relative_day_offset": 2, "is_duplicate": false},
+  {"id": 26, "category": "forwarded_msg", "text": "导师微信：明天晚上7点半线上过一下你第三章实验设计，把消融实验结果放进共享文档。", "expect_event": true, "relative_day_offset": 1, "is_duplicate": false},
+  {"id": 27, "category": "forwarded_msg", "text": "HR邮件：您好，您的后端开发实习二面已安排在下周四上午10点，请提前10分钟进入飞书视频会议。", "expect_event": true, "week_offset": 1, "weekday": 3, "is_duplicate": false},
+  {"id": 28, "category": "forwarded_msg", "text": "组长消息：周五前如果没空就算了，但下周二下午3点一定要把MCP接口联调好，不然影响演示。", "expect_event": true, "week_offset": 1, "weekday": 1, "is_duplicate": false},
+  {"id": 29, "category": "forwarded_msg", "text": "服务器运维群：大后天凌晨2点机房例行断电检修，请大家提前保存模型checkpoint。", "expect_event": true, "relative_day_offset": 3, "is_duplicate": false},
+  {"id": 30, "category": "forwarded_msg", "text": "同学消息：明天中午12点一起去二食堂吃烤鱼，顺便聊聊秋招简历怎么改。", "expect_event": true, "relative_day_offset": 1, "is_duplicate": false}
+]
