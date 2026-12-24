@@ -1,0 +1,415 @@
+import React, { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Calendar,
+  Clock,
+  ImagePlus,
+  Loader2,
+  LogOut,
+  MapPin,
+  Send,
+  Sparkles,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { fetchEvents, streamChat, subscribeNotifications } from "./api/chat";
+import { LoginView } from "./components/LoginView";
+import { useAppStore } from "./store/useAppStore";
+
+const NODE_LABELS: Record<string, string> = {
+  parse_node: "多模态解析中...",
+  persist_node: "写入 PostgreSQL（SQLAlchemy Async）...",
+  reply_node: "生成回复中...",
+};
+
+export default function App() {
+  const queryClient = useQueryClient();
+
+  const token = useAppStore((s) => s.token);
+  const messages = useAppStore((s) => s.messages);
+  const showEventsDrawer = useAppStore((s) => s.showEventsDrawer);
+  const notifConnected = useAppStore((s) => s.notifConnected);
+  const addMessage = useAppStore((s) => s.addMessage);
+  const updateMessage = useAppStore((s) => s.updateMessage);
+  const setShowEventsDrawer = useAppStore((s) => s.setShowEventsDrawer);
+  const setNotifConnected = useAppStore((s) => s.setNotifConnected);
+  const clearAuth = useAppStore((s) => s.clearAuth);
+
+  const [inputText, setInputText] = useState("");
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const { data: events = [], refetch: refetchEvents } = useQuery({
+    queryKey: ["events"],
+    queryFn: fetchEvents,
+    enabled: Boolean(token),
+  });
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    subscribeNotifications(controller.signal, setNotifConnected);
+    return () => controller.abort();
+  }, [token, setNotifConnected]);
+
+  if (!token) {
+    return <LoginView />;
+  }
+
+  const handleSelectImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSelectedImage(file);
+    setImagePreview(URL.createObjectURL(file));
+  };
+
+  const clearSelectedImage = () => {
+    setSelectedImage(null);
+    setImagePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleSend = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = inputText.trim();
+    if ((!trimmed && !selectedImage) || isSending) return;
+
+    const userMsgId = crypto.randomUUID();
+    const assistantMsgId = crypto.randomUUID();
+    const currentFile = selectedImage;
+    const currentPreview = imagePreview;
+
+    addMessage({
+      id: userMsgId,
+      role: "user",
+      content: trimmed || "（发送了一张图片）",
+      imagePreviewUrl: currentPreview ?? undefined,
+    });
+    addMessage({
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      activeNode: "parse_node",
+      isStreaming: true,
+    });
+
+    setInputText("");
+    setSelectedImage(null);
+    setImagePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    setIsSending(true);
+
+    try {
+      await streamChat(trimmed, currentFile, {
+        onNode: (node) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, activeNode: node }));
+        },
+        onDelta: (chunk) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            content: m.content + chunk,
+          }));
+        },
+        onEventCreated: (event) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+        },
+        onDone: ({ metrics }) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            metrics,
+          }));
+        },
+        onError: (errMsg) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            error: errMsg,
+            content: m.content || `执行出错：${errMsg}`,
+          }));
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络请求失败";
+      updateMessage(assistantMsgId, (m) => ({
+        ...m,
+        activeNode: null,
+        isStreaming: false,
+        error: msg,
+        content: `请求失败：${msg}`,
+      }));
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-slate-50">
+      {/* 顶部栏 */}
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-md">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-slate-900 to-blue-600 text-white shadow-sm">
+            <Sparkles className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
+            <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <span>V0 · PG + SQLAlchemy + MinIO</span>
+              <span
+                className={`inline-flex items-center gap-0.5 ${
+                  notifConnected ? "text-emerald-600" : "text-amber-600"
+                }`}
+                title="主动推送 SSE 频道状态"
+              >
+                {notifConnected ? (
+                  <Wifi className="h-3 w-3" />
+                ) : (
+                  <WifiOff className="h-3 w-3" />
+                )}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              refetchEvents();
+              setShowEventsDrawer(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
+          >
+            <Calendar className="h-3.5 w-3.5 text-blue-600" />
+            已入库 ({events.length})
+          </button>
+          <button
+            type="button"
+            onClick={clearAuth}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+            title="退出登录"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {/* 对话流 */}
+      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-5">
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`flex ${
+              msg.role === "user" ? "justify-end" : "justify-start"
+            }`}
+          >
+            <div
+              className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                msg.role === "user"
+                  ? "bg-slate-900 text-white"
+                  : "border border-slate-200/80 bg-white text-slate-800"
+              }`}
+            >
+              {msg.imagePreviewUrl && (
+                <img
+                  src={msg.imagePreviewUrl}
+                  alt="上传预览"
+                  className="mb-2 max-h-52 rounded-xl object-cover"
+                />
+              )}
+
+              {msg.activeNode && (
+                <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {NODE_LABELS[msg.activeNode] ?? msg.activeNode}
+                </div>
+              )}
+
+              <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+
+              {msg.eventCreated && (
+                <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-blue-900">
+                      {msg.eventCreated.title}
+                    </span>
+                    <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                      已写入 PostgreSQL
+                    </span>
+                  </div>
+                  {msg.eventCreated.start_time && (
+                    <div className="mt-1 flex items-center gap-1 text-slate-600">
+                      <Clock className="h-3 w-3" />
+                      <span>
+                        {msg.eventCreated.start_time}
+                        {msg.eventCreated.end_time
+                          ? ` ~ ${msg.eventCreated.end_time}`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
+                  {msg.eventCreated.location && (
+                    <div className="mt-0.5 flex items-center gap-1 text-slate-600">
+                      <MapPin className="h-3 w-3" />
+                      <span>{msg.eventCreated.location}</span>
+                    </div>
+                  )}
+                  {msg.eventCreated.image_url && (
+                    <img
+                      src={msg.eventCreated.image_url}
+                      alt={msg.eventCreated.title}
+                      className="mt-2 max-h-36 rounded-lg object-cover"
+                    />
+                  )}
+                </div>
+              )}
+
+              {msg.metrics && (
+                <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
+                  节点：{msg.metrics.executed_nodes.join(" → ")} · Tokens：
+                  {msg.metrics.total_tokens}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+        <div ref={bottomRef} />
+      </main>
+
+      {/* 底部输入栏 */}
+      <footer className="border-t border-slate-200/80 bg-white px-3 py-3">
+        <form
+          onSubmit={handleSend}
+          className="mx-auto flex w-full max-w-2xl flex-col gap-2"
+        >
+          {imagePreview && (
+            <div className="relative inline-flex w-fit items-center rounded-xl border border-slate-200 bg-slate-50 p-1.5">
+              <img
+                src={imagePreview}
+                alt="待发送图片"
+                className="h-16 w-16 rounded-lg object-cover"
+              />
+              <button
+                type="button"
+                onClick={clearSelectedImage}
+                className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white shadow"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleSelectImage}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100"
+              title="上传日程截图"
+            >
+              <ImagePlus className="h-5 w-5" />
+            </button>
+
+            <textarea
+              rows={1}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder="输入日程想法，或上传通知截图..."
+              className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
+            />
+
+            <button
+              type="submit"
+              disabled={isSending || (!inputText.trim() && !selectedImage)}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isSending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </form>
+      </footer>
+
+      {/* 已入库事件抽屉 */}
+      {showEventsDrawer && (
+        <div className="fixed inset-0 z-20 flex justify-end bg-slate-900/30 backdrop-blur-[1px]">
+          <div className="flex h-full w-full max-w-sm flex-col bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <h2 className="text-sm font-semibold text-slate-900">
+                PostgreSQL 已入库事项（{events.length}）
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowEventsDrawer(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+              {events.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-400">
+                  暂无日程记录，在左侧发送一条试试吧
+                </p>
+              ) : (
+                events.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-xl border border-slate-200 p-3 text-xs"
+                  >
+                    <div className="font-semibold text-slate-900">{ev.title}</div>
+                    {ev.start_time && (
+                      <div className="mt-1 text-slate-600">
+                        时间：{ev.start_time}
+                        {ev.end_time ? ` ~ ${ev.end_time}` : ""}
+                      </div>
+                    )}
+                    {ev.location && (
+                      <div className="mt-0.5 text-slate-500">
+                        地点：{ev.location}
+                      </div>
+                    )}
+                    {ev.image_url && (
+                      <img
+                        src={ev.image_url}
+                        alt={ev.title}
+                        className="mt-2 max-h-28 rounded-lg object-cover"
+                      />
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
