@@ -1,0 +1,53 @@
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+class Settings(BaseSettings):
+    app_env: str = "dev"
+    log_level: str = "INFO"
+    log_json: bool = False
+
+    # LLM 配置（OpenAI 兼容）
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "gpt-4o-mini"
+    llm_fast_model: str = "gpt-4o-mini"
+    llm_temperature: float = 0.2
+
+    # 数据库与中间件
+    database_url: str = "postgresql+asyncpg://root:123456@127.0.0.1:5432/chief_of_staff"
+    redis_url: str = "redis://127.0.0.1:6379/0"
+
+    # MinIO 对象存储
+    minio_endpoint: str = "127.0.0.1:9000"
+    minio_public_endpoint: str = "127.0.0.1:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin_change_me"
+    minio_bucket: str = "chief-of-staff-media"
+    minio_secure: bool = False
+
+    # 单用户 JWT 鉴权
+    jwt_secret_key: str = "dev-insecure-secret-key-please-change-in-production-32chars"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 10080
+    admin_username: str = "admin"
+    admin_password: str = "admin_dev_pass"
+    admin_password_hash: str = ""
+
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+
+settings = Settings()
