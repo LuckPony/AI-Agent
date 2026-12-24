@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import asyncio
+import io
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from typing import Protocol
+
+from minio import Minio
+
+from app.core.config import settings
+
+
+class StorageService(Protocol):
+    async def ensure_bucket(self) -> None: ...
+    async def upload_bytes(
+        self,
+        *,
+        data: bytes,
+        content_type: str,
+        filename: str | None = None,
+        prefix: str = "uploads",
+    ) -> str: ...
+    async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str: ...
+    async def check_health(self) -> bool: ...
+
+
+class MinIOStorageService:
+    """S3 兼容对象存储实现（开发期对接本地 MinIO，上云后改环境变量即可切换 OSS/R2/S3）。"""
+
+    def __init__(self) -> None:
+        self._bucket = settings.minio_bucket
+        self._client = Minio(
+            endpoint=settings.minio_endpoint,
+            access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key,
+            secure=settings.minio_secure,
+            region="us-east-1",
+        )
+        # 使用公网/浏览器可达端点签发预签名 URL，指定 region 避免额外的区域探测请求
+        self._presign_client = Minio(
+            endpoint=settings.minio_public_endpoint,
+            access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key,
+            secure=settings.minio_secure,
+            region="us-east-1",
+        )
+
+    def _ensure_bucket_sync(self) -> None:
+        if not self._client.bucket_exists(self._bucket):
+            self._client.make_bucket(self._bucket)
+
+    async def ensure_bucket(self) -> None:
+        await asyncio.to_thread(self._ensure_bucket_sync)
+
+    def _upload_sync(self, object_key: str, data: bytes, content_type: str) -> None:
+        self._ensure_bucket_sync()
+        stream = io.BytesIO(data)
+        self._client.put_object(
+            bucket_name=self._bucket,
+            object_name=object_key,
+            data=stream,
+            length=len(data),
+            content_type=content_type,
+        )
+
+    async def upload_bytes(
+        self,
+        *,
+        data: bytes,
+        content_type: str,
+        filename: str | None = None,
+        prefix: str = "uploads",
+    ) -> str:
+        ext = Path(filename or "file.bin").suffix.lower() or ".bin"
+        object_key = f"{prefix}/{uuid.uuid4().hex}{ext}"
+        await asyncio.to_thread(self._upload_sync, object_key, data, content_type)
+        return object_key
+
+    def _presign_sync(self, object_key: str, expires_seconds: int) -> str:
+        return self._presign_client.presigned_get_object(
+            bucket_name=self._bucket,
+            object_name=object_key,
+            expires=timedelta(seconds=expires_seconds),
+        )
+
+    async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str:
+        return await asyncio.to_thread(self._presign_sync, object_key, expires_seconds)
+
+    def _health_sync(self) -> bool:
+        self._client.bucket_exists(self._bucket)
+        return True
+
+    async def check_health(self) -> bool:
+        return await asyncio.to_thread(self._health_sync)
+
+
+storage_service: StorageService = MinIOStorageService()

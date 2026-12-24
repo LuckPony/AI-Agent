@@ -1,0 +1,38 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+
+class EventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    title: str
+    start_time: str | None = None
+    end_time: str | None = None
+    location: str | None = None
+    source_type: str
+    source_text: str | None = None
+    image_object_key: str | None = None
+    image_url: str | None = None
+    notes: str | None = None
+    created_at: datetime
+
+
+class EventListResponse(BaseModel):
+    events: list[EventRead]
+
+
+class HealthResponse(BaseModel):
+    status: str
+    stage: str
+    database: str
+    db_connected: bool
+    db_error: str | None = None
+    storage: str
+    storage_connected: bool
+    storage_error: str | None = None
+    model: str
