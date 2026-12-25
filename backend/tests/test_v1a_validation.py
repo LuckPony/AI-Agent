@@ -29,7 +29,6 @@ def test_anchored_calendar_table_cross_year() -> None:
 
 def test_semantic_validation_blocks_past_event() -> None:
     now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
-    # 模拟 V0 Case #22: 昨天下午3点汇报完了
     payload = ParsedIntentPayload(
         action=EventAction.CREATE,
         title="和导师汇报",
@@ -70,11 +69,13 @@ def test_semantic_validation_allows_vague_future_task_and_ignore() -> None:
 
 
 async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> None:
-    """模拟：第 1 轮非 JSON -> 第 2 轮过去时间报错 -> 第 3 轮自纠成功并入库。"""
     now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
     responses = iter(
         [
-            SimpleNamespace(content="这不是合法JSON", usage_metadata={"input_tokens": 100, "output_tokens": 10}),
+            SimpleNamespace(
+                content="这不是合法JSON",
+                usage_metadata={"input_tokens": 100, "output_tokens": 10},
+            ),
             SimpleNamespace(
                 content=json.dumps(
                     {
@@ -101,10 +102,18 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
         ]
     )
 
+    async def fake_lookup(_h: str):
+        return None
+
     async def fake_invoke(_messages):
         return next(responses)
 
+    async def fake_record_trace(_state, **_kwargs):
+        return str(uuid4())
+
+    monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
     monkeypatch.setattr(ag_module, "_invoke_llm", fake_invoke)
+    monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
 
     result = await ag_module.agent_graph.ainvoke(
         {
@@ -120,6 +129,7 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
     assert result["saved_event"] is None
     assert result["validated_intent"]["action"] == "ignore"
     assert result["executed_nodes"] == [
+        "dedup_node",
         "parse_node",
         "validate_node",
         "parse_node",
@@ -132,14 +142,19 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
 
 
 async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
-    """模拟：连续 3 轮均失败，必须跳过 persist_node 且零脏数据入库。"""
     now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+
+    async def fake_lookup(_h: str):
+        return None
 
     async def always_bad(_messages):
         return SimpleNamespace(
             content=json.dumps({"action": "create", "title": ""}),
             usage_metadata={"input_tokens": 80, "output_tokens": 10},
         )
+
+    async def fake_record_trace(_state, **_kwargs):
+        return str(uuid4())
 
     persist_called = False
 
@@ -152,7 +167,9 @@ async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
             persist_called = True
             return SimpleNamespace(id=uuid4())
 
+    monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
     monkeypatch.setattr(ag_module, "_invoke_llm", always_bad)
+    monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
     monkeypatch.setattr(ag_module, "EventRepository", FakeRepo)
 
     result = await ag_module.agent_graph.ainvoke(
