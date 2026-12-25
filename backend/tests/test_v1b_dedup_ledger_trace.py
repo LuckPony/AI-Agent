@@ -99,7 +99,7 @@ async def test_dedup_node_short_circuits_without_calling_llm(monkeypatch) -> Non
         llm_called = True
         raise AssertionError("防重命中后绝不应调用 LLM")
 
-    async def fake_record_trace(_state):
+    async def fake_record_trace(_state, **_kwargs):
         return str(uuid4())
 
     monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
@@ -144,7 +144,7 @@ async def test_validation_error_history_preserved_after_recovery(monkeypatch) ->
     async def fake_invoke(_messages):
         return next(responses)
 
-    async def fake_record_trace(_state):
+    async def fake_record_trace(_state, **_kwargs):
         return str(uuid4())
 
     monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)

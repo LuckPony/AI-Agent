@@ -26,13 +26,65 @@ export interface EventRecord {
   updated_at: string;
 }
 
+export interface ValidationErrorRound {
+  attempt: number;
+  errors: string[];
+  raw_preview?: string;
+}
+
 export interface StreamMetrics {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  context_watermark_ratio?: number;
   retry_count?: number;
+  dedup_hit?: boolean;
   validation_errors?: string[];
+  validation_error_history?: ValidationErrorRound[];
   executed_nodes: string[];
+  node_timings_ms?: Record<string, number>;
+  trace_id?: string | null;
+}
+
+export interface LedgerVersionRecord {
+  id: string;
+  event_id: string;
+  version: number;
+  change_type: string;
+  snapshot: Record<string, unknown>;
+  diff: Record<string, { old: unknown; new: unknown }>;
+  source_text: string | null;
+  source_object_key: string | null;
+  source_image_url: string | null;
+  actor: string;
+  created_at: string;
+}
+
+export interface LedgerHistoryResponse {
+  event_id: string;
+  current_version: number;
+  versions: LedgerVersionRecord[];
+}
+
+export interface AgentTraceRecord {
+  id: string;
+  request_id: string;
+  user_input_preview: string;
+  content_hash: string | null;
+  dedup_hit: boolean;
+  executed_nodes: string[];
+  node_timings_ms: Record<string, number>;
+  mcp_calls: Record<string, unknown>[];
+  retry_count: number;
+  validation_error_history: ValidationErrorRound[];
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  context_watermark_ratio: number;
+  final_action: string;
+  event_id: string | null;
+  duration_ms: number;
+  created_at: string;
 }
 
 export interface ChatMessage {

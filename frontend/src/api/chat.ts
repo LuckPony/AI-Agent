@@ -1,5 +1,11 @@
 import { apiFetch } from "./client";
-import type { EventRecord, StreamMetrics, TokenResponse } from "../types";
+import type {
+  AgentTraceRecord,
+  EventRecord,
+  LedgerHistoryResponse,
+  StreamMetrics,
+  TokenResponse,
+} from "../types";
 
 export async function login(username: string, password: string): Promise<TokenResponse> {
   const res = await fetch("/api/auth/login", {
@@ -22,6 +28,39 @@ export async function fetchEvents(): Promise<EventRecord[]> {
   }
   const data = await res.json();
   return data.events ?? [];
+}
+
+export async function fetchEventLedger(eventId: string): Promise<LedgerHistoryResponse> {
+  const res = await apiFetch(`/api/events/${eventId}/ledger`);
+  if (!res.ok) {
+    throw new Error(`加载账本历史失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function undoEventVersion(
+  eventId: string,
+  targetVersion?: number
+): Promise<{ event: EventRecord; restored_from_version: number; new_version: number }> {
+  const res = await apiFetch(`/api/events/${eventId}/undo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(targetVersion ? { target_version: targetVersion } : {}),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "回滚失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchTraces(): Promise<AgentTraceRecord[]> {
+  const res = await apiFetch("/api/traces?limit=30");
+  if (!res.ok) {
+    throw new Error(`加载调试 Trace 失败: HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return data.traces ?? [];
 }
 
 async function consumeSseStream(

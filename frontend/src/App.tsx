@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   Calendar,
   Clock,
+  History,
   ImagePlus,
   Loader2,
   LogOut,
   MapPin,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -14,15 +17,25 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { fetchEvents, streamChat, subscribeNotifications } from "./api/chat";
+import {
+  fetchEventLedger,
+  fetchEvents,
+  fetchTraces,
+  streamChat,
+  subscribeNotifications,
+  undoEventVersion,
+} from "./api/chat";
+import { DebugDrawer } from "./components/DebugDrawer";
 import { LoginView } from "./components/LoginView";
 import { useAppStore } from "./store/useAppStore";
+import type { LedgerHistoryResponse } from "./types";
 
 const NODE_LABELS: Record<string, string> = {
+  dedup_node: "SHA-256 入口幂等防重检查...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
-  persist_node: "写入 PostgreSQL（强类型契约）...",
-  reply_node: "生成回复中...",
+  persist_node: "写入事件主表与承诺账本...",
+  reply_node: "生成回复与记录 Trace...",
 };
 
 const AUTHORITY_BADGE: Record<string, { label: string; cls: string }> = {
@@ -51,10 +64,12 @@ export default function App() {
   const token = useAppStore((s) => s.token);
   const messages = useAppStore((s) => s.messages);
   const showEventsDrawer = useAppStore((s) => s.showEventsDrawer);
+  const showDebugDrawer = useAppStore((s) => s.showDebugDrawer);
   const notifConnected = useAppStore((s) => s.notifConnected);
   const addMessage = useAppStore((s) => s.addMessage);
   const updateMessage = useAppStore((s) => s.updateMessage);
   const setShowEventsDrawer = useAppStore((s) => s.setShowEventsDrawer);
+  const setShowDebugDrawer = useAppStore((s) => s.setShowDebugDrawer);
   const setNotifConnected = useAppStore((s) => s.setNotifConnected);
   const clearAuth = useAppStore((s) => s.clearAuth);
 
@@ -63,6 +78,9 @@ export default function App() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
 
+  const [activeLedger, setActiveLedger] = useState<LedgerHistoryResponse | null>(null);
+  const [ledgerBusy, setLedgerBusy] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,6 +88,16 @@ export default function App() {
     queryKey: ["events"],
     queryFn: fetchEvents,
     enabled: Boolean(token),
+  });
+
+  const {
+    data: traces = [],
+    isFetching: tracesLoading,
+    refetch: refetchTraces,
+  } = useQuery({
+    queryKey: ["traces"],
+    queryFn: fetchTraces,
+    enabled: Boolean(token) && showDebugDrawer,
   });
 
   useEffect(() => {
@@ -100,6 +128,32 @@ export default function App() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const handleOpenLedger = async (eventId: string) => {
+    setLedgerBusy(true);
+    try {
+      const history = await fetchEventLedger(eventId);
+      setActiveLedger(history);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "加载账本历史失败");
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
+  const handleUndo = async (eventId: string) => {
+    setLedgerBusy(true);
+    try {
+      await undoEventVersion(eventId);
+      await queryClient.invalidateQueries({ queryKey: ["events"] });
+      const history = await fetchEventLedger(eventId);
+      setActiveLedger(history);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "回滚失败");
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = inputText.trim();
@@ -120,7 +174,7 @@ export default function App() {
       id: assistantMsgId,
       role: "assistant",
       content: "",
-      activeNode: "parse_node",
+      activeNode: "dedup_node",
       isStreaming: true,
     });
 
@@ -152,6 +206,7 @@ export default function App() {
             isStreaming: false,
             metrics,
           }));
+          queryClient.invalidateQueries({ queryKey: ["traces"] });
         },
         onError: (errMsg) => {
           updateMessage(assistantMsgId, (m) => ({
@@ -188,7 +243,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V1a · 强契约 + 锚定周历 + 自纠环</span>
+              <span>V1b · 防重 + 账本 + Trace</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -205,17 +260,29 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setShowDebugDrawer(true);
+              refetchTraces();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-slate-800"
+            title="打开全链路调试抽屉"
+          >
+            <Activity className="h-3.5 w-3.5 text-sky-400" />
+            调试
+          </button>
           <button
             type="button"
             onClick={() => {
               refetchEvents();
               setShowEventsDrawer(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
           >
             <Calendar className="h-3.5 w-3.5 text-blue-600" />
-            已入库 ({events.length})
+            账本 ({events.length})
           </button>
           <button
             type="button"
@@ -276,7 +343,7 @@ export default function App() {
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${authBadge.cls}`}
                           >
-                            {authBadge.label}
+                            {authBadge.label} · v{msg.eventCreated.version}
                           </span>
                         )}
                         {msg.eventCreated.is_hard_ddl && (
@@ -317,9 +384,17 @@ export default function App() {
 
                 {msg.metrics && (
                   <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
-                    节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
-                    {msg.metrics.retry_count ?? 0} 轮 · Tokens：
-                    {msg.metrics.total_tokens}
+                    {msg.metrics.dedup_hit ? (
+                      <span className="font-medium text-emerald-600">
+                        防重短路命中 · 0 Tokens
+                      </span>
+                    ) : (
+                      <span>
+                        节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
+                        {msg.metrics.retry_count ?? 0} 轮 · Tokens：
+                        {msg.metrics.total_tokens}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -379,7 +454,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法，或上传通知截图..."
+              placeholder="输入日程想法、修改已有日程，或上传通知截图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
@@ -398,17 +473,20 @@ export default function App() {
         </form>
       </footer>
 
-      {/* 已入库事件抽屉 */}
+      {/* 承诺账本事件抽屉 */}
       {showEventsDrawer && (
         <div className="fixed inset-0 z-20 flex justify-end bg-slate-900/30 backdrop-blur-[1px]">
           <div className="flex h-full w-full max-w-sm flex-col bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <h2 className="text-sm font-semibold text-slate-900">
-                PostgreSQL 已入库事项（{events.length}）
+                承诺账本（{events.length}）
               </h2>
               <button
                 type="button"
-                onClick={() => setShowEventsDrawer(false)}
+                onClick={() => {
+                  setShowEventsDrawer(false);
+                  setActiveLedger(null);
+                }}
                 className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -423,6 +501,7 @@ export default function App() {
                 events.map((ev) => {
                   const badge =
                     AUTHORITY_BADGE[ev.authority_level] ?? AUTHORITY_BADGE.medium;
+                  const isLedgerOpen = activeLedger?.event_id === ev.id;
                   return (
                     <div
                       key={ev.id}
@@ -456,6 +535,58 @@ export default function App() {
                           className="mt-2 max-h-28 rounded-lg object-cover"
                         />
                       )}
+
+                      <div className="mt-2 flex items-center gap-2 border-t border-slate-100 pt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isLedgerOpen
+                              ? setActiveLedger(null)
+                              : handleOpenLedger(ev.id)
+                          }
+                          disabled={ledgerBusy}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                        >
+                          <History className="h-3 w-3" />
+                          {isLedgerOpen ? "收起轨迹" : "版本轨迹"}
+                        </button>
+                        {ev.version > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleUndo(ev.id)}
+                            disabled={ledgerBusy}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-100"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            回滚上一版
+                          </button>
+                        )}
+                      </div>
+
+                      {isLedgerOpen && activeLedger && (
+                        <div className="mt-2 space-y-1.5 rounded-lg bg-slate-50 p-2 text-[11px]">
+                          {activeLedger.versions.map((ver) => (
+                            <div
+                              key={ver.id}
+                              className="border-l-2 border-blue-400 pl-2"
+                            >
+                              <div className="font-semibold text-slate-800">
+                                v{ver.version} · {ver.change_type}（{ver.actor}）
+                              </div>
+                              {Object.keys(ver.diff).length > 0 && (
+                                <div className="mt-0.5 space-y-0.5 text-[10px] text-slate-600">
+                                  {Object.entries(ver.diff).map(([field, delta]) => (
+                                    <div key={field}>
+                                      {field}: {String(delta.old ?? "空")} →{" "}
+                                      {String(delta.new ?? "空")}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -464,6 +595,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* 全链路调试抽屉 */}
+      <DebugDrawer
+        open={showDebugDrawer}
+        traces={traces}
+        isLoading={tracesLoading}
+        onRefresh={() => refetchTraces()}
+        onClose={() => setShowDebugDrawer(false)}
+      />
     </div>
   );
 }
