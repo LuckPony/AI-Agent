@@ -68,6 +68,32 @@ def test_semantic_validation_allows_vague_future_task_and_ignore() -> None:
     assert validate_intent_semantics(ignored, now=now) == []
 
 
+def test_deadline_only_end_time_backfills_start_time() -> None:
+    now = datetime(2026, 12, 25, 17, 0, 0, tzinfo=CST)
+    future_ddl = ParsedIntentPayload(
+        action=EventAction.CREATE,
+        title="开题报告定稿上传",
+        start_time=None,
+        end_time=datetime(2026, 12, 27, 17, 0, 0, tzinfo=CST),
+        is_hard_ddl=True,
+    )
+    assert future_ddl.start_time == datetime(2026, 12, 27, 17, 0, 0, tzinfo=CST)
+    assert future_ddl.end_time is None
+    assert validate_intent_semantics(future_ddl, now=now) == []
+
+    past_ddl = ParsedIntentPayload(
+        action=EventAction.CREATE,
+        title="昨天截止的任务",
+        start_time=None,
+        end_time=datetime(2026, 12, 24, 17, 0, 0, tzinfo=CST),
+        is_hard_ddl=True,
+    )
+    assert past_ddl.start_time == datetime(2026, 12, 24, 17, 0, 0, tzinfo=CST)
+    errors = validate_intent_semantics(past_ddl, now=now)
+    assert len(errors) == 1
+    assert "禁止创建早于当前时间的日程" in errors[0]
+
+
 async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> None:
     now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
     responses = iter(

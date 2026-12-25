@@ -80,6 +80,14 @@ class ParsedIntentPayload(BaseModel):
             return value.replace(tzinfo=get_local_tz())
         return value
 
+    @model_validator(mode="after")
+    def _backfill_start_time_for_deadline_only(self) -> ParsedIntentPayload:
+        """若模型对“X点前截止”类硬DDL仅填了 end_time 而将 start_time 留空，自动回填至 start_time，防止漏出周计划、.ics 与提前10分钟提醒。"""
+        if self.start_time is None and self.end_time is not None:
+            self.start_time = self.end_time
+            self.end_time = None
+        return self
+
 
 def validate_intent_semantics(
     payload: ParsedIntentPayload,

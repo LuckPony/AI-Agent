@@ -113,8 +113,20 @@ def test_query_patterns_cover_weekly_and_daily_queries() -> None:
         "下周有什么安排",
         "明天干啥",
         "查看我的计划表",
+        "帮我看看明天都有什么安排？",
+        "帮我看看下周日晚上7点有什么安排？",
     ]:
         assert ag_module._QUERY_PATTERNS.search(text) is not None
+        assert ag_module._is_query_schedule(text) is True
+
+
+def test_query_routing_does_not_hijack_create_event_with_plan_keyword() -> None:
+    for text in [
+        "下周日晚上7点整理下周工作计划和报销发票",
+        "明天下午2点提交本周工作计划文档",
+        "下周一早上9点半实验室例会汇报本周进度",
+    ]:
+        assert ag_module._is_query_schedule(text) is False
 
 
 def test_communication_draft_fallback_polite() -> None:

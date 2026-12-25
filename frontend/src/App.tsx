@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Calendar,
+  CalendarDays,
   Clock,
   History,
   ImagePlus,
   Loader2,
   LogOut,
   MapPin,
+  Moon,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -18,9 +20,14 @@ import {
   X,
 } from "lucide-react";
 import {
+  applyRolloverAction,
   fetchEventLedger,
   fetchEvents,
+  fetchIcsSubscribeInfo,
+  fetchTodayRollover,
   fetchTraces,
+  fetchWeeklyPlan,
+  requestCommunicationDraft,
   resumeApprovalStream,
   streamChat,
   subscribeNotifications,
@@ -28,20 +35,30 @@ import {
 } from "./api/chat";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { DebugDrawer } from "./components/DebugDrawer";
+import { DraftCopyBox } from "./components/DraftCopyBox";
 import { LoginView } from "./components/LoginView";
+import { RolloverCard } from "./components/RolloverCard";
+import { WeeklyPlanCard } from "./components/WeeklyPlanCard";
 import { useAppStore } from "./store/useAppStore";
-import type { ApprovalDecision, LedgerHistoryResponse, PendingApproval } from "./types";
+import type {
+  ApprovalDecision,
+  EventRecord,
+  LedgerHistoryResponse,
+  PendingApproval,
+  RolloverAction,
+  RolloverPayload,
+} from "./types";
 
 const NODE_LABELS: Record<string, string> = {
   dedup_node: "SHA-256 入口幂等防重检查...",
   route_node: "前置噪音剪枝与意图分流...",
-  query_node: "直查 PostgreSQL 日程...",
+  query_node: "直查 PostgreSQL 日程与周计划...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
   guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG 检测...",
   approval_node: "等待人工审批恢复...",
   persist_node: "写入事件主表与承诺账本...",
-  reply_node: "生成回复与记录 Trace...",
+  reply_node: "生成回复、沟通草稿与 Trace...",
 };
 
 const AUTHORITY_BADGE: Record<string, { label: string; cls: string }> = {
@@ -87,6 +104,7 @@ export default function App() {
   const [activeLedger, setActiveLedger] = useState<LedgerHistoryResponse | null>(null);
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [rolloverBusyId, setRolloverBusyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -114,9 +132,26 @@ export default function App() {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    subscribeNotifications(controller.signal, setNotifConnected);
+    subscribeNotifications(controller.signal, setNotifConnected, (notif) => {
+      if (notif.event_type === "rollover" && notif.payload) {
+        const rolloverPayload = notif.payload as unknown as RolloverPayload;
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `🌙 ${notif.title}\n${notif.body}`,
+          rolloverCard: rolloverPayload,
+        });
+      } else {
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `🔔 ${notif.title}\n${notif.body}`,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    });
     return () => controller.abort();
-  }, [token, setNotifConnected]);
+  }, [token, setNotifConnected, addMessage, queryClient]);
 
   if (!token) {
     return <LoginView />;
@@ -133,6 +168,123 @@ export default function App() {
     setSelectedImage(null);
     setImagePreview(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleCopyIcs = async () => {
+    try {
+      const info = await fetchIcsSubscribeInfo();
+      const fullUrl = `${window.location.origin}${info.ics_path}`;
+      await navigator.clipboard.writeText(fullUrl);
+      alert(`已复制手机日历订阅地址：\n${fullUrl}\n\n${info.note}`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "复制日历订阅链接失败");
+    }
+  };
+
+  const handleOpenWeeklyPlan = async (weekOffset = 0) => {
+    try {
+      const plan = await fetchWeeklyPlan(weekOffset);
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已为你展开 ${plan.week_start} ~ ${plan.week_end} 周计划图谱（共 ${plan.total_events} 项排期）：`,
+        weeklyPlan: plan,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "加载周计划失败");
+    }
+  };
+
+  const handleSwitchWeekInCard = async (msgId: string, newOffset: number) => {
+    try {
+      const plan = await fetchWeeklyPlan(newOffset);
+      updateMessage(msgId, (m) => ({
+        ...m,
+        weeklyPlan: plan,
+      }));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "切换周计划失败");
+    }
+  };
+
+  const handleCompleteFromWeekly = async (
+    msgId: string,
+    weekOffset: number,
+    eventId: string
+  ) => {
+    try {
+      await applyRolloverAction(eventId, "complete");
+      const refreshed = await fetchWeeklyPlan(weekOffset);
+      updateMessage(msgId, (m) => ({ ...m, weeklyPlan: refreshed }));
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "核销完成失败");
+    }
+  };
+
+  const handleGenerateDraftForEvent = async (ev: EventRecord) => {
+    try {
+      const audience = ev.authority_level === "high" ? "导师" : "同事/伙伴";
+      const draft = await requestCommunicationDraft({
+        event_id: ev.id,
+        audience,
+        scenario: "因个人日程临时冲突，希望协商微调时间",
+        proposed_time: ev.start_time,
+      });
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已为「${ev.title}」起草建议沟通文案（仅草稿，请人工核对后手动发送）：`,
+        communicationDraft: draft,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "生成沟通草稿失败");
+    }
+  };
+
+  const handleOpenRollover = async () => {
+    try {
+      const rollover = await fetchTodayRollover();
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content:
+          rollover.unfinished_count > 0
+            ? `今日尚有 ${rollover.unfinished_count} 项未完成，可一键顺延明天或核销：`
+            : "今日所有日程均已勾掉，无需结转！",
+        rolloverCard: rollover,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "加载今日结转列表失败");
+    }
+  };
+
+  const handleRolloverAction = async (
+    msgId: string,
+    eventId: string,
+    action: RolloverAction
+  ) => {
+    setRolloverBusyId(eventId);
+    try {
+      await applyRolloverAction(eventId, action);
+      updateMessage(msgId, (m) => {
+        if (!m.rolloverCard) return m;
+        const remaining = m.rolloverCard.events.filter((e) => e.id !== eventId);
+        return {
+          ...m,
+          rolloverCard: {
+            ...m.rolloverCard,
+            unfinished_count: remaining.length,
+            events: remaining,
+          },
+        };
+      });
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "结转操作失败");
+    } finally {
+      setRolloverBusyId(null);
+    }
   };
 
   const handleOpenLedger = async (eventId: string) => {
@@ -189,6 +341,9 @@ export default function App() {
         onEventCreated: (event) => {
           updateMessage(followUpId, (m) => ({ ...m, eventCreated: event }));
           queryClient.invalidateQueries({ queryKey: ["events"] });
+        },
+        onCommunicationDraft: (draft) => {
+          updateMessage(followUpId, (m) => ({ ...m, communicationDraft: draft }));
         },
         onDone: ({ metrics }) => {
           updateMessage(msgId, (m) => ({
@@ -275,12 +430,19 @@ export default function App() {
           updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
           queryClient.invalidateQueries({ queryKey: ["events"] });
         },
+        onWeeklyPlan: (plan) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan }));
+        },
+        onCommunicationDraft: (draft) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
+        },
         onApprovalRequired: (approval) => {
           updateMessage(assistantMsgId, (m) => ({
             ...m,
             activeNode: null,
             isStreaming: false,
-            content: m.content || "流程已安全挂起（PostgreSQL Checkpointer），请确认下方审批卡：",
+            content:
+              m.content || "流程已安全挂起（PostgreSQL Checkpointer），请确认下方审批卡：",
             pendingApproval: approval,
           }));
         },
@@ -319,7 +481,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-md">
+      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-slate-900 to-blue-600 text-white shadow-sm">
             <Sparkles className="h-5 w-5" />
@@ -327,7 +489,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V2a · 持久挂起 + 门禁 + 冲突审批/DAG</span>
+              <span>V3 · 周计划图谱 + .ics提醒 + 结转 + 文案草稿</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -344,7 +506,23 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenWeeklyPlan(0)}
+            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 shadow-sm transition hover:bg-blue-100"
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+            周计划
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenRollover}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 shadow-sm transition hover:bg-indigo-100"
+          >
+            <Moon className="h-3.5 w-3.5" />
+            结转
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -378,11 +556,12 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-5">
+      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-5">
         {messages.map((msg) => {
           const authBadge = msg.eventCreated
             ? AUTHORITY_BADGE[msg.eventCreated.authority_level] ?? AUTHORITY_BADGE.medium
             : null;
+          const isWideCard = Boolean(msg.weeklyPlan);
           return (
             <div
               key={msg.id}
@@ -391,7 +570,9 @@ export default function App() {
               }`}
             >
               <div
-                className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                className={`${
+                  isWideCard ? "w-full max-w-full" : "max-w-[85%]"
+                } rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
                   msg.role === "user"
                     ? "bg-slate-900 text-white"
                     : "border border-slate-200/80 bg-white text-slate-800"
@@ -422,6 +603,39 @@ export default function App() {
                     onDecide={(decision) =>
                       handleApprovalDecision(msg.id, msg.pendingApproval!, decision)
                     }
+                  />
+                )}
+
+                {/* V3 周日~周六可视化周计划图谱 */}
+                {msg.weeklyPlan && (
+                  <WeeklyPlanCard
+                    plan={msg.weeklyPlan}
+                    onChangeWeek={(offset) => handleSwitchWeekInCard(msg.id, offset)}
+                    onCompleteEvent={(eventId) =>
+                      handleCompleteFromWeekly(msg.id, msg.weeklyPlan!.week_offset, eventId)
+                    }
+                    onGenerateDraft={handleGenerateDraftForEvent}
+                    onCopyIcs={handleCopyIcs}
+                  />
+                )}
+
+                {/* V3 晚间结转轻提示卡片 */}
+                {msg.rolloverCard && (
+                  <RolloverCard
+                    date={msg.rolloverCard.date}
+                    events={msg.rolloverCard.events}
+                    busyId={rolloverBusyId}
+                    onAction={(eventId, action) =>
+                      handleRolloverAction(msg.id, eventId, action)
+                    }
+                  />
+                )}
+
+                {/* V3 建议沟通文案草稿框（仅起草绝不代发） */}
+                {msg.communicationDraft && (
+                  <DraftCopyBox
+                    audience={msg.communicationDraft.audience}
+                    draftText={msg.communicationDraft.draft_text}
                   />
                 )}
 
@@ -500,7 +714,7 @@ export default function App() {
       <footer className="border-t border-slate-200/80 bg-white px-3 py-3">
         <form
           onSubmit={handleSend}
-          className="mx-auto flex w-full max-w-2xl flex-col gap-2"
+          className="mx-auto flex w-full max-w-4xl flex-col gap-2"
         >
           {imagePreview && (
             <div className="relative inline-flex w-fit items-center rounded-xl border border-slate-200 bg-slate-50 p-1.5">
@@ -546,7 +760,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法、查询明天安排，或上传通知截图..."
+              placeholder="输入日程想法、问「本周计划」「明天安排」，或上传通知截图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
@@ -595,12 +809,15 @@ export default function App() {
                   const isLedgerOpen = activeLedger?.event_id === ev.id;
                   const isBlocked = ev.status === "blocked";
                   const isCancelled = ev.status === "cancelled";
+                  const isDone = ev.status === "done";
                   return (
                     <div
                       key={ev.id}
                       className={`rounded-xl border p-3 text-xs ${
                         isBlocked
                           ? "border-rose-300 bg-rose-50/70"
+                          : isDone
+                          ? "border-emerald-200 bg-emerald-50/50"
                           : isCancelled
                           ? "border-slate-200 bg-slate-50 opacity-60"
                           : "border-slate-200"
@@ -611,12 +828,12 @@ export default function App() {
                           className={`font-semibold ${
                             isBlocked
                               ? "text-rose-800"
-                              : isCancelled
+                              : isDone || isCancelled
                               ? "text-slate-500 line-through"
                               : "text-slate-900"
                           }`}
                         >
-                          {isBlocked ? "● [阻塞] " : ""}
+                          {isBlocked ? "● [阻塞] " : isDone ? "✓ " : ""}
                           {ev.title}
                         </span>
                         <span

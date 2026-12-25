@@ -2,11 +2,17 @@ import { apiFetch } from "./client";
 import type {
   AgentTraceRecord,
   ApprovalDecision,
+  CalendarSubscribeInfo,
+  CommunicationDraft,
   EventRecord,
   LedgerHistoryResponse,
   PendingApproval,
+  RolloverAction,
+  RolloverPayload,
+  ServerPushNotification,
   StreamMetrics,
   TokenResponse,
+  WeeklyPlanResponse,
 } from "../types";
 
 export async function login(username: string, password: string): Promise<TokenResponse> {
@@ -30,6 +36,64 @@ export async function fetchEvents(): Promise<EventRecord[]> {
   }
   const data = await res.json();
   return data.events ?? [];
+}
+
+export async function fetchWeeklyPlan(weekOffset = 0): Promise<WeeklyPlanResponse> {
+  const res = await apiFetch(`/api/schedule/weekly?week_offset=${weekOffset}`);
+  if (!res.ok) {
+    throw new Error(`加载周计划失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchIcsSubscribeInfo(): Promise<CalendarSubscribeInfo> {
+  const res = await apiFetch("/api/calendar/subscribe-info");
+  if (!res.ok) {
+    throw new Error(`获取日历订阅链接失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchTodayRollover(): Promise<RolloverPayload> {
+  const res = await apiFetch("/api/rollover/today");
+  if (!res.ok) {
+    throw new Error(`加载今日未完成事项失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function applyRolloverAction(
+  eventId: string,
+  action: RolloverAction
+): Promise<EventRecord> {
+  const res = await apiFetch("/api/rollover/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event_id: eventId, action }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "结转操作失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function requestCommunicationDraft(payload: {
+  event_id?: string;
+  audience?: string;
+  scenario: string;
+  proposed_time?: string | null;
+}): Promise<CommunicationDraft> {
+  const res = await apiFetch("/api/communications/draft", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "生成沟通草稿失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 export async function fetchEventLedger(eventId: string): Promise<LedgerHistoryResponse> {
@@ -109,6 +173,8 @@ export interface StreamCallbacks {
   onNode?: (node: string) => void;
   onDelta?: (chunk: string) => void;
   onEventCreated?: (event: EventRecord) => void;
+  onWeeklyPlan?: (plan: WeeklyPlanResponse) => void;
+  onCommunicationDraft?: (draft: CommunicationDraft) => void;
   onApprovalRequired?: (approval: PendingApproval) => void;
   onDone?: (payload: { parse_error: string | null; metrics: StreamMetrics }) => void;
   onError?: (message: string) => void;
@@ -128,6 +194,12 @@ function dispatchStreamEvent(
       break;
     case "event_created":
       callbacks.onEventCreated?.(payload.event as EventRecord);
+      break;
+    case "weekly_plan":
+      callbacks.onWeeklyPlan?.(payload.plan as WeeklyPlanResponse);
+      break;
+    case "communication_draft":
+      callbacks.onCommunicationDraft?.(payload as unknown as CommunicationDraft);
       break;
     case "approval_required":
       callbacks.onApprovalRequired?.(payload as unknown as PendingApproval);
@@ -197,7 +269,8 @@ export async function resumeApprovalStream(
 
 export async function subscribeNotifications(
   signal: AbortSignal,
-  onStatusChange: (connected: boolean) => void
+  onStatusChange: (connected: boolean) => void,
+  onServerPush?: (notification: ServerPushNotification) => void
 ): Promise<void> {
   try {
     const response = await apiFetch("/api/notifications/stream", {
@@ -209,9 +282,22 @@ export async function subscribeNotifications(
       return;
     }
     onStatusChange(true);
-    await consumeSseStream(response, (eventName) => {
+    await consumeSseStream(response, (eventName, payload) => {
       if (eventName === "connected" || eventName === "heartbeat") {
         onStatusChange(true);
+        return;
+      }
+      if (
+        eventName === "reminder" ||
+        eventName === "rollover" ||
+        eventName === "notification"
+      ) {
+        onServerPush?.({
+          event_type: String(payload.event_type ?? eventName),
+          title: String(payload.title ?? "系统提醒"),
+          body: String(payload.body ?? ""),
+          payload: (payload.payload as Record<string, unknown>) ?? undefined,
+        });
       }
     });
   } catch (err) {

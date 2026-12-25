@@ -26,6 +26,51 @@ export interface EventRecord {
   updated_at: string;
 }
 
+export interface WeeklyDayBucket {
+  date: string;
+  weekday_label: string;
+  is_today: boolean;
+  total_estimated_minutes: number;
+  events: EventRecord[];
+}
+
+export interface WeeklyPlanResponse {
+  week_offset: number;
+  week_start: string;
+  week_end: string;
+  total_events: number;
+  total_estimated_minutes: number;
+  days: WeeklyDayBucket[];
+  unscheduled: EventRecord[];
+}
+
+export interface CalendarSubscribeInfo {
+  ics_path: string;
+  reminder_minutes_before: number;
+  note: string;
+}
+
+export type RolloverAction = "postpone_tomorrow" | "complete" | "cancel";
+
+export interface RolloverPayload {
+  date: string;
+  unfinished_count: number;
+  events: EventRecord[];
+}
+
+export interface CommunicationDraft {
+  audience: string;
+  draft_text: string;
+  safety_notice?: string;
+}
+
+export interface ServerPushNotification {
+  event_type: "reminder" | "rollover" | string;
+  title: string;
+  body: string;
+  payload?: Record<string, unknown>;
+}
+
 export type ApprovalDecision =
   | "replace"
   | "reschedule"
@@ -133,6 +178,9 @@ export interface ChatMessage {
   imagePreviewUrl?: string;
   activeNode?: string | null;
   eventCreated?: EventRecord | null;
+  weeklyPlan?: WeeklyPlanResponse | null;
+  rolloverCard?: RolloverPayload | null;
+  communicationDraft?: CommunicationDraft | null;
   pendingApproval?: PendingApproval | null;
   metrics?: StreamMetrics | null;
   error?: string | null;

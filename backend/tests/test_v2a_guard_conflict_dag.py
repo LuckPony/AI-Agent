@@ -92,11 +92,16 @@ async def test_route_node_routes_query_schedule_to_query_node(monkeypatch) -> No
             }
         ]
 
+    async def fake_weekly_plan(_now_dt, week_offset: int = 0):
+        _ = week_offset
+        return None
+
     async def fake_trace(_state, **_kwargs):
         return str(uuid4())
 
     monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
     monkeypatch.setattr(ag_module, "_query_events_in_range", fake_query_events)
+    monkeypatch.setattr(ag_module, "_build_weekly_plan_payload", fake_weekly_plan)
     monkeypatch.setattr(ag_module, "_record_trace", fake_trace)
 
     config = {"configurable": {"thread_id": f"test-query-{uuid4().hex}"}}
@@ -155,6 +160,9 @@ async def test_time_conflict_triggers_interrupt_and_resumes_parallel(monkeypatch
             }
         ]
 
+    async def fake_suggest_slot(_desired_start, _duration_minutes):
+        return datetime(2026, 12, 26, 11, 30, tzinfo=CST)
+
     created_record = {
         "id": str(uuid4()),
         "title": "临时代码评审",
@@ -185,6 +193,7 @@ async def test_time_conflict_triggers_interrupt_and_resumes_parallel(monkeypatch
     monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
     monkeypatch.setattr(ag_module, "_invoke_llm", fake_invoke)
     monkeypatch.setattr(ag_module, "_find_overlapping_events", fake_overlaps)
+    monkeypatch.setattr(ag_module, "_suggest_next_slot", fake_suggest_slot)
     monkeypatch.setattr(ag_module, "_execute_persist", fake_persist_exec)
     monkeypatch.setattr(ag_module, "_record_trace", fake_trace)
 

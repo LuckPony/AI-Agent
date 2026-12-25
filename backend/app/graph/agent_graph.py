@@ -62,7 +62,14 @@ SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周�
 """
 
 _QUERY_PATTERNS = re.compile(
-    r"(周计划|本周计划|下周计划|上周计划|计划表|日程表|查看日程|查日程|看看日程|有什么安排|啥安排|日程安排|干啥|未完成|(本周|这周|下周|上周|今天|明天|后天).*(安排|计划|日程|事))"
+    r"(?:^(?:本周|这周|下周|上周|今天|明天|后天)?(?:周计划|计划表|日程表|日程|安排|计划)$"
+    r"|查日程|查计划"
+    r"|(?:查看|查一下|查查|看看|看下|列出|展示|显示|打开|帮我看|帮我查).{0,8}(?:周计划|计划表|日程表|日程|安排|计划|未完成)"
+    r"|(?:有什么|有啥|都有什么|都有啥|干啥|干什么|做什么)(?:.{0,6}(?:安排|计划|日程|事|任务|待办))?"
+    r"|未完成(?:事项|任务|日程)?)"
+)
+_QUERY_BLOCK_SIGNALS = re.compile(
+    r"(整理|提交|开会|组会|例会|答辩|面试|评审|汇报|报销|修改|推迟|改到|取消|提醒我|设置?提醒|定个?提醒|记得|买|上传|发送|参加|检查|准备|联调|检修)"
 )
 _NOISE_PATTERNS = re.compile(
     r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
@@ -70,6 +77,11 @@ _NOISE_PATTERNS = re.compile(
 _EVENT_SIGNALS = re.compile(
     r"(明天|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|(提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
 )
+
+
+def _is_query_schedule(text: str) -> bool:
+    """精确率优先的查询意图判定：出现明确建单/修改动作词时严禁短路为查询。"""
+    return bool(_QUERY_PATTERNS.search(text)) and not bool(_QUERY_BLOCK_SIGNALS.search(text))
 
 
 def _serialize_event(ev: Event) -> dict[str, Any]:
@@ -279,7 +291,7 @@ async def route_node(state: AgentState) -> AgentState:
 
     route_intent = "event_intent"
     if not has_image:
-        if _QUERY_PATTERNS.search(user_text):
+        if _is_query_schedule(user_text):
             route_intent = "query_schedule"
         elif _NOISE_PATTERNS.search(user_text) and not _EVENT_SIGNALS.search(user_text):
             route_intent = "noise_chat"
