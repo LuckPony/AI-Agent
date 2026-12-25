@@ -12,7 +12,13 @@ from app.core.config import settings
 from app.core.database import Base
 
 # 必须显式导入所有 ORM 模型，确保 Base.metadata 完整收录以供 autogenerate 扫描
-from app.models import Event, EventDependency  # noqa: F401
+from app.models import (  # noqa: F401
+    AgentTrace,
+    CommitmentLedgerVersion,
+    ContentHashRecord,
+    Event,
+    EventDependency,
+)
 
 config = context.config
 
