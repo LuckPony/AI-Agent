@@ -4,11 +4,13 @@ import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 
+from app.core.redis_lock import ApprovalIdempotencyError, approval_guard
 from app.core.security import get_current_user
-from app.services.chat_service import format_sse, stream_chat_turn
+from app.schemas.approval import ApprovalResumeRequest
+from app.services.chat_service import format_sse, stream_approval_resume, stream_chat_turn
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -22,6 +24,7 @@ SSE_HEADERS = {
 @router.post("/chat/stream")
 async def chat_stream(
     text: str = Form(default=""),
+    thread_id: str | None = Form(default=None),
     image: UploadFile | None = File(default=None),
     _current_user: str = Depends(get_current_user),
 ) -> StreamingResponse:
@@ -45,7 +48,42 @@ async def chat_stream(
             image_bytes=image_bytes,
             image_filename=image_filename,
             image_content_type=image_content_type,
+            thread_id=thread_id,
         ),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+@router.post("/chat/approvals/resume")
+async def resume_approval(
+    payload: ApprovalResumeRequest,
+    _current_user: str = Depends(get_current_user),
+) -> StreamingResponse:
+    """人工审批恢复接口：严格校验 Redis 分布式幂等锁，防止弱网连点并发重复写入。"""
+    if await approval_guard.is_already_processed(payload.thread_id, payload.checkpoint_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该审批单已处理完成，请勿重复提交。",
+        )
+
+    async def locked_generator() -> AsyncGenerator[str, None]:
+        try:
+            async with approval_guard.acquire(payload.thread_id, payload.checkpoint_id):
+                async for frame in stream_approval_resume(
+                    thread_id=payload.thread_id,
+                    decision=payload.decision.value,
+                    new_start_time_iso=(
+                        payload.new_start_time.isoformat() if payload.new_start_time else None
+                    ),
+                ):
+                    yield frame
+                await approval_guard.mark_processed(payload.thread_id, payload.checkpoint_id)
+        except ApprovalIdempotencyError as exc:
+            yield format_sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        locked_generator(),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -56,8 +94,6 @@ async def notifications_stream(
     request: Request,
     current_user: str = Depends(get_current_user),
 ) -> StreamingResponse:
-    """独立主动推送 SSE 频道（V0 阶段建立连接与心跳骨架，V2/V3 接入 Redis PubSub 推送简报/结转/审批卡）。"""
-
     async def event_generator() -> AsyncGenerator[str, None]:
         yield format_sse(
             "connected",

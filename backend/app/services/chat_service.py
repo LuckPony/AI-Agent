@@ -7,11 +7,13 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from langgraph.types import Command
+
 from app.core.calendar_anchor import get_now
 from app.core.hashing import compute_content_hash
 from app.core.logging import get_logger, request_id_ctx_var
 from app.core.storage import storage_service
-from app.graph.agent_graph import MAX_SELF_CORRECTION_RETRIES, agent_graph
+from app.graph.agent_graph import MAX_SELF_CORRECTION_RETRIES, get_runtime_graph
 from app.graph.state import AgentState
 
 logger = get_logger(__name__)
@@ -21,46 +23,16 @@ def format_sse(event_name: str, payload: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-async def stream_chat_turn(
-    *,
-    text: str,
-    image_bytes: bytes | None,
-    image_filename: str | None,
-    image_content_type: str | None,
+async def _drive_graph_stream(
+    graph: Any,
+    graph_input: Any,
+    thread_id: str,
 ) -> AsyncGenerator[str, None]:
-    content_hash = compute_content_hash(text, image_bytes)
-    image_base64: str | None = None
-    image_mime: str | None = None
-    image_object_key: str | None = None
-
-    if image_bytes:
-        image_mime = image_content_type or "image/png"
-        image_object_key = await storage_service.upload_bytes(
-            data=image_bytes,
-            content_type=image_mime,
-            filename=image_filename,
-            prefix="chat-images",
-        )
-        image_base64 = base64.b64encode(image_bytes).decode("utf-8")
-        logger.info("chat_image_uploaded", object_key=image_object_key, size=len(image_bytes))
-
-    initial_state: AgentState = {
-        "request_id": request_id_ctx_var.get() or uuid.uuid4().hex,
-        "user_text": text.strip(),
-        "image_base64": image_base64,
-        "image_mime": image_mime,
-        "image_object_key": image_object_key,
-        "content_hash": content_hash,
-        "reference_now_iso": get_now().isoformat(),
-        "max_retries": MAX_SELF_CORRECTION_RETRIES,
-        "executed_nodes": [],
-        "node_timings_ms": {},
-        "mcp_calls": [],
-    }
-
+    config = {"configurable": {"thread_id": thread_id}}
     final_reply = ""
     saved_event: dict[str, Any] | None = None
     parse_error: str | None = None
+    interrupted_payload: dict[str, Any] | None = None
     metrics: dict[str, Any] = {
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -73,12 +45,24 @@ async def stream_chat_turn(
         "executed_nodes": [],
         "node_timings_ms": {},
         "trace_id": None,
+        "thread_id": thread_id,
     }
 
     try:
-        async for chunk in agent_graph.astream(initial_state, stream_mode="updates"):
+        async for chunk in graph.astream(graph_input, config=config, stream_mode="updates"):
             for node_name, node_output in chunk.items():
+                if node_name == "__interrupt__":
+                    if isinstance(node_output, tuple | list) and node_output:
+                        first_int = node_output[0]
+                        interrupted_payload = (
+                            first_int.value if hasattr(first_int, "value") else dict(first_int)
+                        )
+                    continue
+
                 yield format_sse("node", {"node": node_name})
+
+                if not isinstance(node_output, dict):
+                    continue
 
                 if node_name == "dedup_node":
                     metrics["dedup_hit"] = bool(node_output.get("dedup_hit"))
@@ -107,6 +91,24 @@ async def stream_chat_turn(
                 if "node_timings_ms" in node_output:
                     metrics["node_timings_ms"] = node_output["node_timings_ms"]
 
+        if interrupted_payload is not None:
+            snapshot = await graph.aget_state(config)
+            checkpoint_id = (
+                snapshot.config.get("configurable", {}).get("checkpoint_id")
+                if snapshot and snapshot.config
+                else uuid.uuid4().hex
+            )
+            yield format_sse(
+                "approval_required",
+                {
+                    "thread_id": thread_id,
+                    "checkpoint_id": str(checkpoint_id),
+                    "payload": interrupted_payload,
+                },
+            )
+            yield format_sse("done", {"parse_error": None, "metrics": metrics})
+            return
+
         chunk_size = 6
         for idx in range(0, len(final_reply), chunk_size):
             yield format_sse("delta", {"content": final_reply[idx : idx + chunk_size]})
@@ -121,15 +123,66 @@ async def stream_chat_turn(
                     logger.warning("presign_url_failed", object_key=obj_key, error=str(exc))
             yield format_sse("event_created", {"event": saved_event})
 
-        logger.info(
-            "chat_turn_completed",
-            dedup_hit=metrics["dedup_hit"],
-            saved=saved_event is not None,
-            retry_count=metrics["retry_count"],
-            total_tokens=metrics["total_tokens"],
-            trace_id=metrics["trace_id"],
-        )
         yield format_sse("done", {"parse_error": parse_error, "metrics": metrics})
     except Exception as exc:
         logger.exception("chat_turn_failed", error=str(exc))
         yield format_sse("error", {"message": str(exc)})
+
+
+async def stream_chat_turn(
+    *,
+    text: str,
+    image_bytes: bytes | None,
+    image_filename: str | None,
+    image_content_type: str | None,
+    thread_id: str | None = None,
+) -> AsyncGenerator[str, None]:
+    active_thread_id = thread_id or f"thr-{uuid.uuid4().hex}"
+    content_hash = compute_content_hash(text, image_bytes)
+    image_base64: str | None = None
+    image_mime: str | None = None
+    image_object_key: str | None = None
+
+    if image_bytes:
+        image_mime = image_content_type or "image/png"
+        image_object_key = await storage_service.upload_bytes(
+            data=image_bytes,
+            content_type=image_mime,
+            filename=image_filename,
+            prefix="chat-images",
+        )
+        image_base64 = base64.b64encode(image_bytes).decode("utf-8")
+        logger.info("chat_image_uploaded", object_key=image_object_key, size=len(image_bytes))
+
+    initial_state: AgentState = {
+        "request_id": request_id_ctx_var.get() or uuid.uuid4().hex,
+        "thread_id": active_thread_id,
+        "user_text": text.strip(),
+        "image_base64": image_base64,
+        "image_mime": image_mime,
+        "image_object_key": image_object_key,
+        "content_hash": content_hash,
+        "reference_now_iso": get_now().isoformat(),
+        "max_retries": MAX_SELF_CORRECTION_RETRIES,
+        "executed_nodes": [],
+        "node_timings_ms": {},
+        "mcp_calls": [],
+    }
+
+    graph = get_runtime_graph()
+    async for frame in _drive_graph_stream(graph, initial_state, active_thread_id):
+        yield frame
+
+
+async def stream_approval_resume(
+    *,
+    thread_id: str,
+    decision: str,
+    new_start_time_iso: str | None = None,
+) -> AsyncGenerator[str, None]:
+    graph = get_runtime_graph()
+    resume_payload: dict[str, Any] = {"decision": decision}
+    if new_start_time_iso:
+        resume_payload["new_start_time"] = new_start_time_iso
+    async for frame in _drive_graph_stream(graph, Command(resume=resume_payload), thread_id):
+        yield frame
