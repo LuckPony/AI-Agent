@@ -16,9 +16,11 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_fast_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.2
+    llm_context_window: int = 32768
+    token_watermark_warn_ratio: float = 0.75
 
     # 数据库与中间件
-    database_url: str = "postgresql+asyncpg://root:123456@127.0.0.1:5432/chief_of_staff"
+    database_url: str = "postgresql+asyncpg://postgres:123456@127.0.0.1:5432/chief_of_staff"
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     # MinIO 对象存储

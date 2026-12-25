@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import uuid
 from datetime import datetime
 from typing import Any
 
-import tiktoken
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
@@ -14,45 +15,61 @@ from pydantic import SecretStr, ValidationError
 from app.core.calendar_anchor import build_anchored_calendar_table, get_now
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core.hashing import compute_content_hash, compute_watermark_ratio, count_tokens
+from app.core.logging import get_logger
 from app.graph.state import AgentState
+from app.models.event import Event
 from app.repositories.event_repo import EventRepository
+from app.repositories.ledger_repo import (
+    ContentHashRepository,
+    LedgerRepository,
+    TraceRepository,
+    build_event_snapshot,
+)
 from app.schemas.agent_intent import (
     EventAction,
     ParsedIntentPayload,
     validate_intent_semantics,
 )
 
+logger = get_logger(__name__)
+
 MAX_SELF_CORRECTION_RETRIES = 3
 
-SYSTEM_PROMPT_TEMPLATE = """你是「AI 首席幕僚」的日程语义解析引擎。
-请严格根据下方【锚定周历表】解析用户输入的文字或图片，并**仅输出一个合法 JSON 对象**（不要输出多余解释）：
-
+# 精简版 System Prompt：保持强语义边界，同时压降每轮基础 Token 消耗
+SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周历表，仅输出 1 个合法 JSON 对象（禁止多余文本）：
 {calendar_table}
 
-输出 JSON 必须严格符合以下字段规范：
-- action: "create" | "update" | "cancel" | "ignore"
-  * 闲聊、情绪吐槽、感谢、纯查询日程问题（如“明天有什么安排？”）、以及**已经完成的过去事件**（如“昨天已经汇报完了”），必须输出 "ignore"。
-  * 若用户提到的时间点在今天已经过去（早于当前精确时间），且用户没有明确要求顺延到明天，也必须输出 "ignore"，并在 reason 中提醒时间已过，**严禁私自篡改日期**。
-  * 明确的未来日程、DDL、待办事项（含无具体时间的模糊待办，如“整理报销单”）输出 "create"。
-- title: string 或 null（action 为 create/update/cancel 时必填，简洁明确）
-- start_time: string 或 null（必须使用带 +08:00 时区的 ISO-8601 格式，如 "2026-12-25T10:00:00+08:00"；若为无明确时间的模糊待办则为 null）
-- end_time: string 或 null（ISO-8601 带 +08:00 时区；未指定结束时间则为 null）
-- location: string 或 null
-- notes: string 或 null
-- authority_level: "high" | "medium" | "low"（正式答辩/导师会议/面试/教务硬截止选 high；日常任务选 medium；买文具/吃饭/可灵活调整琐事选 low）
-- is_hard_ddl: boolean（正式会议、面试、逾期关闭的提交截止选 true，其余选 false）
-- estimated_minutes: integer（预估耗时分钟数，范围 5~720，默认 60）
-- depends_on_titles: string[]（若明确提到依赖某前置任务则填入前置任务名，否则 []）
-- reason: string（简短说明解析或忽略原因）
+规则：
+1. action: "create"|"update"|"cancel"|"ignore"
+   - 闲聊、感谢、纯查询日程、已完成过去事件、或今天已过且未要求改期的时刻 -> 必须 "ignore"（严禁私自篡改日期）。
+   - 明确未来日程/DDL/无具体时间待办 -> "create"；明确要求修改已有日程 -> "update"。
+2. 字段：title(string|null)、start_time/end_time(带+08:00的ISO-8601或null)、location/notes(string|null)、authority_level("high"|"medium"|"low")、is_hard_ddl(bool)、estimated_minutes(int 5~720,默认60)、depends_on_titles(string[])、reason(string)。
+   - high: 正式答辩/导师会议/面试/教务硬截止；medium: 常规任务；low: 杂事/闲聊。
 """
 
 
-def _estimate_tokens(text: str) -> int:
-    try:
-        enc = tiktoken.get_encoding("cl100k_base")
-        return len(enc.encode(text or ""))
-    except Exception:
-        return max(1, len(text or "") // 2)
+def _serialize_event(ev: Event) -> dict[str, Any]:
+    return {
+        "id": str(ev.id),
+        "title": ev.title,
+        "start_time": ev.start_time.isoformat() if ev.start_time else None,
+        "end_time": ev.end_time.isoformat() if ev.end_time else None,
+        "location": ev.location,
+        "source_type": ev.source_type,
+        "source_text": ev.source_text,
+        "image_object_key": ev.image_object_key,
+        "image_url": None,
+        "notes": ev.notes,
+        "status": ev.status,
+        "authority_level": ev.authority_level,
+        "is_hard_ddl": ev.is_hard_ddl,
+        "estimated_minutes": ev.estimated_minutes,
+        "actual_minutes": ev.actual_minutes,
+        "version": ev.version,
+        "created_at": ev.created_at.isoformat(timespec="seconds"),
+        "updated_at": ev.updated_at.isoformat(timespec="seconds"),
+    }
 
 
 def _get_llm() -> ChatOpenAI:
@@ -82,13 +99,99 @@ def _extract_json_block(raw: str) -> dict[str, Any]:
 
 
 async def _invoke_llm(messages: list[SystemMessage | HumanMessage]) -> Any:
-    """独立封装 LLM 调用，便于单元测试通过 monkeypatch 注入 Mock 响应。"""
     llm = _get_llm()
     return await llm.ainvoke(messages)
 
 
+async def _lookup_content_hash(content_hash: str) -> tuple[int, dict[str, Any]] | None:
+    async with AsyncSessionLocal() as session:
+        repo = ContentHashRepository(session)
+        found = await repo.find_and_touch(content_hash)
+        if found is None:
+            return None
+        record, event = found
+        return record.hit_count, _serialize_event(event)
+
+
+async def _record_trace(state: AgentState, final_action: str, duration_ms: float) -> str | None:
+    try:
+        saved = state.get("saved_event") or state.get("existing_event")
+        event_uuid = uuid.UUID(str(saved["id"])) if saved and saved.get("id") else None
+        async with AsyncSessionLocal() as session:
+            repo = TraceRepository(session)
+            trace = await repo.create_trace(
+                request_id=state.get("request_id") or uuid.uuid4().hex,
+                user_input_preview=(state.get("user_text") or "（图片输入）")[:300],
+                content_hash=state.get("content_hash"),
+                dedup_hit=bool(state.get("dedup_hit")),
+                executed_nodes=list(state.get("executed_nodes") or []),
+                node_timings_ms=dict(state.get("node_timings_ms") or {}),
+                mcp_calls=list(state.get("mcp_calls") or []),
+                retry_count=int(state.get("retry_count") or 0),
+                validation_error_history=list(state.get("validation_error_history") or []),
+                prompt_tokens=int(state.get("prompt_tokens") or 0),
+                completion_tokens=int(state.get("completion_tokens") or 0),
+                total_tokens=int(state.get("total_tokens") or 0),
+                context_watermark_ratio=float(state.get("context_watermark_ratio") or 0.0),
+                final_action=final_action,
+                event_id=event_uuid,
+                duration_ms=round(duration_ms, 1),
+            )
+            return str(trace.id)
+    except Exception as exc:
+        logger.warning("trace_persist_failed", error=str(exc))
+        return None
+
+
+async def dedup_node(state: AgentState) -> AgentState:
+    """入口节点 0：基于 SHA-256 content_hash 拦截重复投递，命中时零 Token 直接短路。"""
+    t0 = time.perf_counter()
+    content_hash = state.get("content_hash") or compute_content_hash(
+        state.get("user_text") or ""
+    )
+
+    hit_info = await _lookup_content_hash(content_hash)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["dedup_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("dedup_node")
+
+    if hit_info is not None:
+        hit_count, existing_event = hit_info
+        return {
+            "content_hash": content_hash,
+            "dedup_hit": True,
+            "dedup_hit_count": hit_count,
+            "existing_event": existing_event,
+            "is_valid": True,
+            "final_action": "dedup_hit",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "context_watermark_ratio": 0.0,
+            "executed_nodes": executed,
+            "node_timings_ms": timings,
+        }
+
+    return {
+        "content_hash": content_hash,
+        "dedup_hit": False,
+        "dedup_hit_count": 0,
+        "existing_event": None,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+def route_after_dedup(state: AgentState) -> str:
+    return "reply_node" if state.get("dedup_hit") else "parse_node"
+
+
 async def parse_node(state: AgentState) -> AgentState:
-    """节点 1：注入锚定周历表解析意图；若处于自纠轮次，回喂上轮校验报错。"""
+    """节点 1：注入精简锚定周历表解析意图；自纠轮次自动回喂历史校验报错。"""
+    t0 = time.perf_counter()
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
 
@@ -101,15 +204,11 @@ async def parse_node(state: AgentState) -> AgentState:
     prev_errors = state.get("validation_errors") or []
     prev_raw = state.get("raw_llm_output") or ""
 
-    prompt_parts = [
-        f"用户输入：{user_text or '（用户仅上传了图片，请从图片中提取日程/提醒）'}"
-    ]
+    prompt_parts = [f"用户输入：{user_text or '（用户仅上传了图片，请从图片中提取日程/提醒）'}"]
     if prev_errors:
         err_lines = "\n".join(f"- {e}" for e in prev_errors)
         prompt_parts.append(
-            f"\n【上轮输出校验失败，请严格修正以下错误并重新仅输出合法 JSON】\n"
-            f"错误清单：\n{err_lines}\n"
-            f"你上轮的原始输出：\n{prev_raw}"
+            f"\n【上轮校验失败，请修正后仅输出合法 JSON】\n错误：\n{err_lines}\n上轮输出：\n{prev_raw}"
         )
 
     prompt_text = "\n".join(prompt_parts)
@@ -135,32 +234,51 @@ async def parse_node(state: AgentState) -> AgentState:
 
     usage = getattr(response, "usage_metadata", None) or {}
     turn_prompt_tokens = int(
-        usage.get("input_tokens") or _estimate_tokens(system_prompt + prompt_text)
+        usage.get("input_tokens") or count_tokens(system_prompt + prompt_text)
     )
-    turn_completion_tokens = int(usage.get("output_tokens") or _estimate_tokens(raw_content))
+    turn_completion_tokens = int(usage.get("output_tokens") or count_tokens(raw_content))
     turn_total_tokens = int(
         usage.get("total_tokens") or (turn_prompt_tokens + turn_completion_tokens)
     )
 
+    new_prompt_tokens = int(state.get("prompt_tokens") or 0) + turn_prompt_tokens
+    new_completion_tokens = int(state.get("completion_tokens") or 0) + turn_completion_tokens
+    new_total_tokens = int(state.get("total_tokens") or 0) + turn_total_tokens
+    watermark = compute_watermark_ratio(new_total_tokens)
+
+    if watermark >= settings.token_watermark_warn_ratio:
+        logger.warning(
+            "token_watermark_high",
+            total_tokens=new_total_tokens,
+            ratio=watermark,
+        )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["parse_node"] = round(timings.get("parse_node", 0.0) + elapsed_ms, 1)
     executed = list(state.get("executed_nodes") or [])
     executed.append("parse_node")
 
     return {
         "reference_now_iso": now_dt.isoformat(),
         "raw_llm_output": raw_content,
-        "prompt_tokens": int(state.get("prompt_tokens") or 0) + turn_prompt_tokens,
-        "completion_tokens": int(state.get("completion_tokens") or 0) + turn_completion_tokens,
-        "total_tokens": int(state.get("total_tokens") or 0) + turn_total_tokens,
+        "prompt_tokens": new_prompt_tokens,
+        "completion_tokens": new_completion_tokens,
+        "total_tokens": new_total_tokens,
+        "context_watermark_ratio": watermark,
         "executed_nodes": executed,
+        "node_timings_ms": timings,
     }
 
 
 async def validate_node(state: AgentState) -> AgentState:
-    """节点 2：Pydantic v2 双层校验（结构校验 + 领域语义校验）。"""
+    """节点 2：Pydantic v2 双层校验，永久保留每轮校验报错轨迹。"""
+    t0 = time.perf_counter()
     raw_output = state.get("raw_llm_output") or ""
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
     retry_count = int(state.get("retry_count") or 0)
+    history = list(state.get("validation_error_history") or [])
 
     errors: list[str] = []
     validated_dict: dict[str, Any] | None = None
@@ -183,23 +301,35 @@ async def validate_node(state: AgentState) -> AgentState:
         errors.append(f"解析异常：{exc}")
 
     is_valid = len(errors) == 0
+    if not is_valid:
+        history.append(
+            {
+                "attempt": retry_count + 1,
+                "errors": errors,
+                "raw_preview": raw_output[:240],
+            }
+        )
     next_retry = retry_count if is_valid else retry_count + 1
 
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["validate_node"] = round(timings.get("validate_node", 0.0) + elapsed_ms, 1)
     executed = list(state.get("executed_nodes") or [])
     executed.append("validate_node")
 
     return {
         "is_valid": is_valid,
         "validation_errors": errors,
+        "validation_error_history": history,
         "validated_intent": validated_dict,
         "retry_count": next_retry,
         "parse_error": None if is_valid else "; ".join(errors),
         "executed_nodes": executed,
+        "node_timings_ms": timings,
     }
 
 
 def route_after_validate(state: AgentState) -> str:
-    """条件边路由：通过 -> persist_node；未通过且未超上限 -> parse_node 自纠；超上限 -> reply_node 降级。"""
     if state.get("is_valid"):
         return "persist_node"
 
@@ -211,17 +341,25 @@ def route_after_validate(state: AgentState) -> str:
 
 
 async def persist_node(state: AgentState) -> AgentState:
-    """节点 3：将通过双层校验的合法意图写入 PostgreSQL（强类型 TIMESTAMPTZ）。"""
+    """节点 3：写入 PostgreSQL 事件主表 + Commitment Ledger 版本快照 + content_hash 防重表。"""
+    t0 = time.perf_counter()
     intent_dict = state.get("validated_intent")
     saved_event: dict[str, Any] | None = None
+    final_action = "ignore"
 
     if intent_dict:
         payload = ParsedIntentPayload.model_validate(intent_dict)
+        final_action = payload.action.value
+        source_type = "image" if state.get("image_base64") else "text"
+        content_hash = state.get("content_hash")
+
         if payload.action == EventAction.CREATE and payload.title:
-            source_type = "image" if state.get("image_base64") else "text"
             async with AsyncSessionLocal() as session:
-                repo = EventRepository(session)
-                created = await repo.create_event(
+                event_repo = EventRepository(session)
+                ledger_repo = LedgerRepository(session)
+                hash_repo = ContentHashRepository(session)
+
+                created = await event_repo.create_event(
                     title=payload.title,
                     start_time=payload.start_time,
                     end_time=payload.end_time,
@@ -234,45 +372,87 @@ async def persist_node(state: AgentState) -> AgentState:
                     is_hard_ddl=payload.is_hard_ddl,
                     estimated_minutes=payload.estimated_minutes,
                 )
-                saved_event = {
-                    "id": str(created.id),
-                    "title": created.title,
-                    "start_time": created.start_time.isoformat() if created.start_time else None,
-                    "end_time": created.end_time.isoformat() if created.end_time else None,
-                    "location": created.location,
-                    "source_type": created.source_type,
-                    "source_text": created.source_text,
-                    "image_object_key": created.image_object_key,
-                    "image_url": None,
-                    "notes": created.notes,
-                    "status": created.status,
-                    "authority_level": created.authority_level,
-                    "is_hard_ddl": created.is_hard_ddl,
-                    "estimated_minutes": created.estimated_minutes,
-                    "actual_minutes": created.actual_minutes,
-                    "version": created.version,
-                    "created_at": created.created_at.isoformat(timespec="seconds"),
-                    "updated_at": created.updated_at.isoformat(timespec="seconds"),
-                }
+                await ledger_repo.append_version(
+                    event=created,
+                    change_type="create",
+                    old_snapshot=None,
+                    source_text=state.get("user_text") or None,
+                    source_object_key=state.get("image_object_key"),
+                    actor="agent",
+                )
+                if content_hash:
+                    await hash_repo.register_hash(
+                        content_hash=content_hash,
+                        source_type=source_type,
+                        event_id=created.id,
+                        raw_preview=state.get("user_text") or payload.title,
+                    )
+                saved_event = _serialize_event(created)
 
+        elif payload.action == EventAction.UPDATE and payload.title:
+            async with AsyncSessionLocal() as session:
+                event_repo = EventRepository(session)
+                ledger_repo = LedgerRepository(session)
+
+                target = await event_repo.find_latest_by_title(payload.title)
+                if target is not None:
+                    old_snap = build_event_snapshot(target)
+                    updates: dict[str, Any] = {}
+                    if payload.start_time is not None:
+                        updates["start_time"] = payload.start_time
+                    if payload.end_time is not None:
+                        updates["end_time"] = payload.end_time
+                    if payload.location is not None:
+                        updates["location"] = payload.location
+                    if payload.notes is not None:
+                        updates["notes"] = payload.notes
+                    if updates:
+                        updated = await event_repo.update_event_fields(target, updates)
+                        await ledger_repo.append_version(
+                            event=updated,
+                            change_type="update",
+                            old_snapshot=old_snap,
+                            source_text=state.get("user_text") or None,
+                            source_object_key=state.get("image_object_key"),
+                            actor="agent",
+                        )
+                        saved_event = _serialize_event(updated)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["persist_node"] = elapsed_ms
     executed = list(state.get("executed_nodes") or [])
     executed.append("persist_node")
 
     return {
         "saved_event": saved_event,
+        "final_action": final_action,
         "executed_nodes": executed,
+        "node_timings_ms": timings,
     }
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """节点 4：生成最终回复（成功入库 / 忽略说明 / 超上限安全降级）。"""
+    """节点 4：生成回复并持久化本次全链路 AgentTrace。"""
+    t0 = time.perf_counter()
+    dedup_hit = bool(state.get("dedup_hit"))
+    existing = state.get("existing_event")
     is_valid = bool(state.get("is_valid"))
     saved = state.get("saved_event")
     intent = state.get("validated_intent") or {}
     retry_count = int(state.get("retry_count") or 0)
     errors = state.get("validation_errors") or []
+    final_action = state.get("final_action") or ("dedup_hit" if dedup_hit else "failed")
 
-    if not is_valid:
+    if dedup_hit and existing:
+        hit_count = int(state.get("dedup_hit_count") or 2)
+        reply = (
+            f"检测到重复投递（SHA-256 防重命中第 {hit_count} 次），已自动拦截未重复建单（本次消耗 0 Token）。\n"
+            f"- 复用已有日程：**{existing['title']}**（v{existing.get('version', 1)}）"
+            + (f"\n- 时间：{existing['start_time']}" if existing.get("start_time") else "")
+        )
+    elif not is_valid:
+        final_action = "validation_failed"
         err_text = "\n".join(f"- {e}" for e in errors)
         reply = (
             f"经过 {retry_count} 轮 Schema 与语义自纠后，仍无法确认合法日程，已安全拦截（未写入脏数据）。\n"
@@ -281,7 +461,9 @@ async def reply_node(state: AgentState) -> AgentState:
     elif saved:
         authority_map = {"high": "高权威", "medium": "常规", "low": "低优"}
         auth_label = authority_map.get(saved.get("authority_level", "medium"), "常规")
-        lines = [f"已为你记录日程：**{saved['title']}**（{auth_label}）"]
+        ver = saved.get("version", 1)
+        prefix = "已更新日程并记入承诺账本" if final_action == "update" else "已为你记录日程"
+        lines = [f"{prefix}：**{saved['title']}**（{auth_label} · v{ver}）"]
         if saved.get("start_time"):
             time_range = saved["start_time"]
             if saved.get("end_time"):
@@ -300,32 +482,58 @@ async def reply_node(state: AgentState) -> AgentState:
         reply = "\n".join(lines)
     else:
         action = intent.get("action", "ignore")
+        final_action = action
         reason = intent.get("reason")
         if action == "ignore":
             reply = f"收到！本次未写入日程表。{f'（原因：{reason}）' if reason else ''}"
+        elif action == "update":
+            reply = f"未在账本中找到标题匹配「{intent.get('title') or ''}」的既有日程，请确认事项名称或先新建。"
         else:
             reply = (
                 f"已识别到 `{action}` 意图（{intent.get('title') or '未命名'}），"
-                "变更/取消审批与账本版本追踪将在 V1b/V2a 阶段正式接入。"
+                "高权威取消门禁与冲突审批将在 V2a 阶段正式接入。"
             )
 
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["reply_node"] = elapsed_ms
     executed = list(state.get("executed_nodes") or [])
     executed.append("reply_node")
 
+    total_duration_ms = sum(timings.values())
+    trace_state: AgentState = {
+        **state,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+    trace_id = await _record_trace(trace_state, final_action=final_action, duration_ms=total_duration_ms)
+
     return {
         "reply_text": reply,
+        "final_action": final_action,
         "executed_nodes": executed,
+        "node_timings_ms": timings,
+        "trace_id": trace_id,
     }
 
 
 def build_agent_graph():
     builder = StateGraph(AgentState)
+    builder.add_node("dedup_node", dedup_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
     builder.add_node("persist_node", persist_node)
     builder.add_node("reply_node", reply_node)
 
-    builder.add_edge(START, "parse_node")
+    builder.add_edge(START, "dedup_node")
+    builder.add_conditional_edges(
+        "dedup_node",
+        route_after_dedup,
+        {
+            "reply_node": "reply_node",
+            "parse_node": "parse_node",
+        },
+    )
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
         "validate_node",
