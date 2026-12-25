@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import hmac
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.calendar_anchor import get_now
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.security import get_current_user
+from app.models.notification import PushSubscription
+from app.repositories.event_repo import EventRepository
+from app.repositories.ledger_repo import LedgerRepository, build_event_snapshot
+from app.schemas.event import EventRead
+from app.schemas.schedule import (
+    CalendarSubscribeInfo,
+    CommunicationDraftRequest,
+    CommunicationDraftResponse,
+    PushSubscribeRequest,
+    RolloverActionEnum,
+    RolloverActionRequest,
+    RolloverResponse,
+    WeeklyPlanResponse,
+)
+from app.services.calendar_service import (
+    assemble_weekly_plan,
+    build_ics_feed,
+    get_sunday_week_bounds,
+)
+from app.services.communication_service import generate_communication_draft
+from app.workers.scheduler import trigger_nightly_rollover
+
+router = APIRouter(prefix="/api", tags=["schedule-v3"])
+
+
+@router.get("/schedule/weekly", response_model=WeeklyPlanResponse)
+async def get_weekly_schedule(
+    week_offset: int = Query(default=0, ge=-12, le=12),
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> WeeklyPlanResponse:
+    """获取当周/指定周（周日 -> 周六）完整可视化周计划图谱 + 未排期模糊待办。"""
+    now = get_now()
+    _, _, start_dt, end_dt = get_sunday_week_bounds(now, week_offset)
+
+    repo = EventRepository(session)
+    scheduled_rows = await repo.list_events_in_range(start_dt, end_dt)
+    unscheduled_rows = await repo.list_unscheduled_active(limit=30)
+
+    return assemble_weekly_plan(
+        scheduled_events=[EventRead.model_validate(r) for r in scheduled_rows],
+        unscheduled_events=[EventRead.model_validate(r) for r in unscheduled_rows],
+        now=now,
+        week_offset=week_offset,
+    )
+
+
+@router.get("/calendar/subscribe-info", response_model=CalendarSubscribeInfo)
+async def get_calendar_subscribe_info(
+    _current_user: str = Depends(get_current_user),
+) -> CalendarSubscribeInfo:
+    return CalendarSubscribeInfo(
+        ics_path=f"/api/calendar/feed.ics?token={settings.ics_feed_token}",
+        reminder_minutes_before=10,
+        note="在手机系统日历中选择「添加订阅日历」，粘贴完整 URL 即可自动同步并提前 10 分钟提醒。",
+    )
+
+
+@router.get("/calendar/feed.ics")
+async def get_ics_feed(
+    token: str = Query(..., min_length=8),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    """独立令牌鉴权的 RFC 5545 .ics 日历订阅流（免暴露主 JWT）。"""
+    if not hmac.compare_digest(token, settings.ics_feed_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的日历订阅 Token。",
+        )
+
+    repo = EventRepository(session)
+    events = await repo.list_events(limit=200)
+    ics_content = build_ics_feed(events)
+    return Response(
+        content=ics_content,
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="chief-of-staff.ics"'},
+    )
+
+
+@router.get("/rollover/today", response_model=RolloverResponse)
+async def get_today_rollover(
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> RolloverResponse:
+    now = get_now()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+
+    repo = EventRepository(session)
+    rows = await repo.list_today_unfinished(day_start, day_end)
+    items = [EventRead.model_validate(r) for r in rows]
+    return RolloverResponse(
+        date=day_start.date().isoformat(),
+        unfinished_count=len(items),
+        events=items,
+    )
+
+
+@router.post("/rollover/trigger")
+async def manually_trigger_rollover(
+    _current_user: str = Depends(get_current_user),
+) -> dict[str, object]:
+    """手动立即触发一次晚间结转推送（便于随时验证 SSE 实时卡片推送与兜底通道）。"""
+    return await trigger_nightly_rollover()
+
+
+@router.post("/rollover/action", response_model=EventRead)
+async def apply_rollover_action(
+    payload: RolloverActionRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+) -> EventRead:
+    """晚间结转一键操作：顺延明天 / 核销完成 / 取消，并完整留痕至 Commitment Ledger。"""
+    event_repo = EventRepository(session)
+    ledger_repo = LedgerRepository(session)
+
+    event = await event_repo.get_by_id(payload.event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="未找到指定事项。")
+
+    old_snap = build_event_snapshot(event)
+    updates: dict[str, object] = {}
+    reason = ""
+    change_type = "update"
+
+    if payload.action == RolloverActionEnum.COMPLETE:
+        updates["status"] = "done"
+        reason = "晚间结转核销完成"
+    elif payload.action == RolloverActionEnum.CANCEL:
+        updates["status"] = "cancelled"
+        change_type = "cancel"
+        reason = "晚间结转取消事项"
+    elif payload.action == RolloverActionEnum.POSTPONE_TOMORROW:
+        if event.start_time is not None:
+            updates["start_time"] = event.start_time + timedelta(days=1)
+        if event.end_time is not None:
+            updates["end_time"] = event.end_time + timedelta(days=1)
+        updates["status"] = "pending"
+        updates["reminder_sent_at"] = None
+        reason = "晚间结转一键顺延至明天"
+
+    updated = await event_repo.update_event_fields(event, updates)
+    await ledger_repo.append_version(
+        event=updated,
+        change_type=change_type,
+        old_snapshot=old_snap,
+        source_text=reason,
+        source_object_key=updated.image_object_key,
+        actor=current_user,
+    )
+    return EventRead.model_validate(updated)
+
+
+@router.post("/communications/draft", response_model=CommunicationDraftResponse)
+async def create_communication_draft(
+    payload: CommunicationDraftRequest,
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> CommunicationDraftResponse:
+    """仅生成协商沟通文案草稿（绝不代发）。"""
+    scenario = payload.scenario
+    proposed_time = payload.proposed_time
+    if payload.event_id is not None:
+        repo = EventRepository(session)
+        ev = await repo.get_by_id(payload.event_id)
+        if ev is not None:
+            scenario = f"事项「{ev.title}」：{scenario}"
+            if proposed_time is None:
+                proposed_time = ev.start_time
+
+    draft = await generate_communication_draft(
+        audience=payload.audience,
+        scenario=scenario,
+        proposed_time=proposed_time,
+    )
+    return CommunicationDraftResponse(audience=payload.audience, draft_text=draft)
+
+
+@router.post("/notifications/push-subscribe")
+async def register_push_subscription(
+    payload: PushSubscribeRequest,
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> dict[str, str]:
+    existing = (
+        await session.execute(
+            select(PushSubscription).where(PushSubscription.endpoint == payload.endpoint)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        existing.p256dh = payload.p256dh
+        existing.auth = payload.auth
+        existing.user_agent = payload.user_agent
+    else:
+        session.add(
+            PushSubscription(
+                endpoint=payload.endpoint,
+                p256dh=payload.p256dh,
+                auth=payload.auth,
+                user_agent=payload.user_agent,
+            )
+        )
+    await session.commit()
+    return {"status": "subscribed"}

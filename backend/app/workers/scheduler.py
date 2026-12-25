@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from datetime import timedelta
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from app.core.calendar_anchor import get_local_tz, get_now
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from app.core.logging import get_logger
+from app.core.notifier import notifier
+from app.repositories.event_repo import EventRepository
+from app.schemas.event import EventRead
+
+logger = get_logger(__name__)
+
+_scheduler: AsyncIOScheduler | None = None
+
+
+async def scan_upcoming_reminders() -> int:
+    """每分钟扫描未来 10 分钟内即将开始的日程并触发多通道提醒（通过 reminder_sent_at 保证幂等）。"""
+    now = get_now()
+    window_end = now + timedelta(minutes=11)
+    sent_count = 0
+
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        due_events = await repo.list_upcoming_for_reminder(now, window_end)
+        for ev in due_events:
+            time_str = ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""
+            loc = f" · 地点：{ev.location}" if ev.location else ""
+            await notifier.dispatch(
+                event_type="reminder",
+                title=f"提前10分钟提醒：{ev.title}",
+                body=f"将于 {time_str} 开始{loc}",
+                payload={
+                    "event": EventRead.model_validate(ev).model_dump(mode="json"),
+                },
+            )
+            await repo.mark_reminder_sent(ev, now)
+            sent_count += 1
+
+    if sent_count > 0:
+        logger.info("upcoming_reminders_sent", count=sent_count)
+    return sent_count
+
+
+async def trigger_nightly_rollover() -> dict[str, object]:
+    """汇总当天尚未完成的事项并推送晚间结转轻提示卡（支持一键顺延或核销，防止僵尸列表）。"""
+    now = get_now()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        rows = await repo.list_today_unfinished(day_start, day_end)
+        items = [EventRead.model_validate(r).model_dump(mode="json") for r in rows]
+
+    payload = {
+        "date": day_start.date().isoformat(),
+        "unfinished_count": len(items),
+        "events": items,
+    }
+
+    if items:
+        titles = "、".join(str(x["title"]) for x in items[:4])
+        suffix = f" 等 {len(items)} 项" if len(items) > 4 else ""
+        await notifier.dispatch(
+            event_type="rollover",
+            title=f"晚间结转提醒：今日尚有 {len(items)} 项未完成",
+            body=f"未勾掉事项：{titles}{suffix}。可在 PWA 卡片一键顺延至明天或核销完成。",
+            payload=payload,
+        )
+    else:
+        await notifier.dispatch(
+            event_type="rollover",
+            title="晚间结转：今日日程已全部清空！",
+            body="今天没有遗留未完成事项，好好休息吧。",
+            payload=payload,
+        )
+    return payload
+
+
+def start_scheduler() -> None:
+    global _scheduler
+    if not settings.enable_scheduler or _scheduler is not None:
+        return
+
+    tz = get_local_tz()
+    scheduler = AsyncIOScheduler(timezone=tz)
+    scheduler.add_job(
+        scan_upcoming_reminders,
+        trigger=IntervalTrigger(seconds=60),
+        id="scan_upcoming_reminders",
+        replace_existing=True,
+        max_instances=1,
+    )
+    scheduler.add_job(
+        trigger_nightly_rollover,
+        trigger=CronTrigger(
+            hour=settings.nightly_rollover_hour,
+            minute=settings.nightly_rollover_minute,
+            timezone=tz,
+        ),
+        id="nightly_rollover",
+        replace_existing=True,
+        max_instances=1,
+    )
+    scheduler.start()
+    _scheduler = scheduler
+    logger.info(
+        "scheduler_started",
+        rollover_time=f"{settings.nightly_rollover_hour:02d}:{settings.nightly_rollover_minute:02d}",
+    )
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None
+        logger.info("scheduler_stopped")
