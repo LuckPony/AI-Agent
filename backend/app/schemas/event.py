@@ -39,6 +39,9 @@ class HealthResponse(BaseModel):
     database: str
     db_connected: bool
     db_error: str | None = None
+    redis: str = "redis-7"
+    redis_connected: bool = False
+    redis_error: str | None = None
     storage: str
     storage_connected: bool
     storage_error: str | None = None

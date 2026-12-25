@@ -1,7 +1,7 @@
 [project]
 name = "ai-chief-of-staff-backend"
 version = "0.1.0"
-description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V1a Schema & Self-Correction)"
+description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V2a Checkpointer, Guard & Conflict HITL)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115.0",
@@ -13,10 +13,14 @@ dependencies = [
     "asyncpg>=0.30.0",
     "alembic>=1.14.0",
     "minio>=7.2.10",
+    "redis>=5.2.0",
     "pyjwt>=2.10.0",
     "bcrypt>=4.2.1",
     "structlog>=24.4.0",
     "langgraph>=0.2.50",
+    "langgraph-checkpoint-postgres>=2.0.10",
+    "psycopg[binary]>=3.2.0",
+    "psycopg-pool>=3.2.0",
     "langchain-core>=0.3.20",
     "langchain-openai>=0.2.10",
     "tiktoken>=0.8.0",

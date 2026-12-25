@@ -1,13 +1,67 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from collections import deque
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import desc, select, text
+from sqlalchemy import asc, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.event import Event
+from app.models.event import Event, EventDependency
+
+
+def compute_downstream_cascade_from_edges(
+    *,
+    root_event_id: str,
+    new_upstream_end: datetime,
+    edges: list[tuple[str, str]],
+    events_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """纯函数 BFS 因果拓扑遍历（防环）：输入 (event_id, depends_on_event_id) 边集，返回所有被阻塞下游。"""
+    children_map: dict[str, list[str]] = {}
+    for child_id, parent_id in edges:
+        children_map.setdefault(parent_id, []).append(child_id)
+
+    visited: set[str] = {root_event_id}
+    queue: deque[tuple[str, datetime]] = deque([(root_event_id, new_upstream_end)])
+    blocked: list[dict[str, Any]] = []
+
+    while queue:
+        curr_id, curr_end = queue.popleft()
+        for child_id in children_map.get(curr_id, []):
+            if child_id in visited:
+                continue
+            visited.add(child_id)
+            child = events_by_id.get(child_id)
+            if child is None:
+                continue
+            child_start: datetime | None = child.get("start_time")
+            child_end: datetime | None = child.get("end_time")
+            est_mins = int(child.get("estimated_minutes") or 60)
+
+            if child_start is not None and child_start < curr_end:
+                suggested_start = curr_end
+                suggested_end = curr_end + timedelta(minutes=est_mins)
+                blocked.append(
+                    {
+                        "id": child_id,
+                        "title": child["title"],
+                        "start_time": child_start.isoformat(),
+                        "suggested_start_time": suggested_start.isoformat(),
+                        "suggested_end_time": suggested_end.isoformat(),
+                    }
+                )
+                queue.append((child_id, suggested_end))
+            else:
+                effective_end = child_end or (
+                    child_start + timedelta(minutes=est_mins)
+                    if child_start is not None
+                    else curr_end
+                )
+                queue.append((child_id, effective_end))
+
+    return blocked
 
 
 class EventRepository:
@@ -20,7 +74,7 @@ class EventRepository:
     async def find_latest_by_title(self, title: str) -> Event | None:
         stmt = (
             select(Event)
-            .where(Event.title.ilike(f"%{title.strip()}%"))
+            .where(Event.title.ilike(f"%{title.strip()}%"), Event.status != "cancelled")
             .order_by(desc(Event.updated_at))
             .limit(1)
         )
@@ -76,6 +130,133 @@ class EventRepository:
         stmt = select(Event).order_by(desc(Event.created_at)).limit(limit)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_events_in_range(
+        self,
+        start_dt: datetime,
+        end_dt: datetime,
+    ) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(
+                Event.status != "cancelled",
+                Event.start_time.is_not(None),
+                Event.start_time >= start_dt,
+                Event.start_time < end_dt,
+            )
+            .order_by(asc(Event.start_time))
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def find_overlapping_events(
+        self,
+        start_dt: datetime,
+        end_dt: datetime,
+        exclude_event_id: uuid.UUID | None = None,
+    ) -> list[Event]:
+        """确定性 SQL 时间区间重叠检测：start_a < end_b AND end_a > start_b。"""
+        effective_end = func.coalesce(
+            Event.end_time,
+            Event.start_time + func.make_interval(0, 0, 0, 0, 0, Event.estimated_minutes, 0),
+        )
+        stmt = select(Event).where(
+            Event.status.notin_(["cancelled", "done"]),
+            Event.start_time.is_not(None),
+            Event.start_time < end_dt,
+            effective_end > start_dt,
+        )
+        if exclude_event_id is not None:
+            stmt = stmt.where(Event.id != exclude_event_id)
+        stmt = stmt.order_by(asc(Event.start_time))
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def suggest_next_free_slot(
+        self,
+        desired_start: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        """从目标时间往后按 30 分钟步长探测第一个无冲突空闲时段（最多向后探 24 小时）。"""
+        candidate = desired_start + timedelta(minutes=30)
+        for _ in range(48):
+            cand_end = candidate + timedelta(minutes=duration_minutes)
+            overlaps = await self.find_overlapping_events(candidate, cand_end)
+            if not overlaps:
+                return candidate
+            candidate += timedelta(minutes=30)
+        return desired_start + timedelta(hours=2)
+
+    async def add_dependency(
+        self,
+        event_id: uuid.UUID,
+        depends_on_event_id: uuid.UUID,
+    ) -> EventDependency | None:
+        if event_id == depends_on_event_id:
+            return None
+        existing = (
+            await self._session.execute(
+                select(EventDependency).where(
+                    EventDependency.event_id == event_id,
+                    EventDependency.depends_on_event_id == depends_on_event_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+
+        dep = EventDependency(
+            event_id=event_id,
+            depends_on_event_id=depends_on_event_id,
+        )
+        self._session.add(dep)
+        await self._session.commit()
+        await self._session.refresh(dep)
+        return dep
+
+    async def list_dependencies(self, event_id: uuid.UUID) -> list[tuple[EventDependency, Event]]:
+        stmt = (
+            select(EventDependency, Event)
+            .join(Event, Event.id == EventDependency.depends_on_event_id)
+            .where(EventDependency.event_id == event_id)
+        )
+        result = await self._session.execute(stmt)
+        return [(row[0], row[1]) for row in result.all()]
+
+    async def find_blocked_downstream(
+        self,
+        root_event_id: uuid.UUID,
+        new_upstream_end: datetime,
+    ) -> list[dict[str, Any]]:
+        deps = list((await self._session.execute(select(EventDependency))).scalars().all())
+        if not deps:
+            return []
+        edges = [(str(d.event_id), str(d.depends_on_event_id)) for d in deps]
+        active_events = list(
+            (
+                await self._session.execute(
+                    select(Event).where(Event.status.notin_(["cancelled", "done"]))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        events_map: dict[str, dict[str, Any]] = {
+            str(e.id): {
+                "id": str(e.id),
+                "title": e.title,
+                "start_time": e.start_time,
+                "end_time": e.end_time,
+                "estimated_minutes": e.estimated_minutes,
+            }
+            for e in active_events
+        }
+        return compute_downstream_cascade_from_edges(
+            root_event_id=str(root_event_id),
+            new_upstream_end=new_upstream_end,
+            edges=edges,
+            events_by_id=events_map,
+        )
 
     async def truncate_events(self) -> None:
         await self._session.execute(
