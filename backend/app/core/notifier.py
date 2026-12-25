@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import smtplib
+from email.message import EmailMessage
+from typing import Any, Protocol
+
+import httpx
+
+from app.core.config import settings
+from app.core.logging import get_logger
+from app.core.redis_lock import get_redis
+
+logger = get_logger(__name__)
+
+SSE_NOTIFICATION_CHANNEL = "chief_of_staff:notifications"
+
+
+class Notifier(Protocol):
+    async def send(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+    ) -> bool: ...
+
+
+class RedisSSENotifier:
+    """通过 Redis PubSub 向 PWA 活跃的 /api/notifications/stream 长连接实时推送卡片与提醒。"""
+
+    async def send(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        try:
+            message = json.dumps(
+                {
+                    "event_type": event_type,
+                    "title": title,
+                    "body": body,
+                    "payload": payload or {},
+                },
+                ensure_ascii=False,
+            )
+            client = get_redis()
+            await client.publish(SSE_NOTIFICATION_CHANNEL, message)
+            return True
+        except Exception as exc:
+            logger.warning("sse_notifier_failed", error=str(exc))
+            return False
+
+
+class FeishuWebhookNotifier:
+    """飞书自定义机器人 Webhook 兜底通道（iOS/国产手机 PWA 杀后台时保底触达）。"""
+
+    async def send(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        _ = (event_type, payload)
+        if not settings.feishu_webhook_url:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    settings.feishu_webhook_url,
+                    json={
+                        "msg_type": "text",
+                        "content": {"text": f"【AI 首席幕僚】{title}\n{body}"},
+                    },
+                )
+                return resp.status_code == 200
+        except Exception as exc:
+            logger.warning("feishu_notifier_failed", error=str(exc))
+            return False
+
+
+class SMTPEmailNotifier:
+    """SMTP 邮件兜底通知通道。"""
+
+    def _send_sync(self, title: str, body: str) -> None:
+        msg = EmailMessage()
+        msg["Subject"] = f"【AI 首席幕僚】{title}"
+        msg["From"] = settings.smtp_from or settings.smtp_user
+        msg["To"] = settings.smtp_to
+        msg.set_content(body)
+
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10) as server:
+            if settings.smtp_user and settings.smtp_password:
+                server.login(settings.smtp_user, settings.smtp_password)
+            server.send_message(msg)
+
+    async def send(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        _ = (event_type, payload)
+        if not (settings.smtp_host and settings.smtp_to):
+            return False
+        try:
+            await asyncio.to_thread(self._send_sync, title, body)
+            return True
+        except Exception as exc:
+            logger.warning("smtp_notifier_failed", error=str(exc))
+            return False
+
+
+class CompositeNotifier:
+    """多通道策略聚合：主推 PWA SSE，自动按配置并发触达飞书与 SMTP 兜底通道。"""
+
+    def __init__(self, channels: list[Notifier]) -> None:
+        self._channels = channels
+
+    async def dispatch(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, bool]:
+        results: dict[str, bool] = {}
+        for ch in self._channels:
+            name = ch.__class__.__name__
+            results[name] = await ch.send(
+                event_type=event_type,
+                title=title,
+                body=body,
+                payload=payload,
+            )
+        logger.info("notification_dispatched", event_type=event_type, title=title, results=results)
+        return results
+
+
+notifier = CompositeNotifier(
+    channels=[
+        RedisSSENotifier(),
+        FeishuWebhookNotifier(),
+        SMTPEmailNotifier(),
+    ]
+)
