@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -18,7 +18,9 @@ from app.models import (  # noqa: F401
     ContentHashRecord,
     Event,
     EventDependency,
+    EventReflection,
     PushSubscription,
+    VoiceJob,
 )
 
 # 屏蔽由 langgraph-checkpoint-postgres 自主管理的官方状态表，防止 Alembic 误生成 drop_table
@@ -74,6 +76,8 @@ async def run_async_migrations() -> None:
         poolclass=pool.NullPool,
     )
     async with connectable.connect() as connection:
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        await connection.commit()
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()
 

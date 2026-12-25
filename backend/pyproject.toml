@@ -1,7 +1,7 @@
 [project]
 name = "ai-chief-of-staff-backend"
 version = "0.1.0"
-description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V3 Usable Weekly Plan, ICS & Rollover)"
+description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V3a FastMCP + ARQ Voice + pgvector)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115.0",
@@ -12,9 +12,12 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30.0",
     "alembic>=1.14.0",
+    "pgvector>=0.3.6",
     "apscheduler>=3.10.4,<4.0",
     "minio>=7.2.10",
-    "redis>=5.2.0",
+    "redis>=5.2.0,<6.0",
+    "arq>=0.26.1",
+    "mcp>=1.9.0",
     "pyjwt>=2.10.0",
     "bcrypt>=4.2.1",
     "structlog>=24.4.0",
@@ -63,3 +66,4 @@ python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_ignores = true
 check_untyped_defs = true
+

@@ -22,6 +22,7 @@ class StorageService(Protocol):
         filename: str | None = None,
         prefix: str = "uploads",
     ) -> str: ...
+    async def download_bytes(self, object_key: str) -> bytes: ...
     async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str: ...
     async def check_health(self) -> bool: ...
 
@@ -77,6 +78,17 @@ class MinIOStorageService:
         object_key = f"{prefix}/{uuid.uuid4().hex}{ext}"
         await asyncio.to_thread(self._upload_sync, object_key, data, content_type)
         return object_key
+
+    def _download_sync(self, object_key: str) -> bytes:
+        resp = self._client.get_object(bucket_name=self._bucket, object_name=object_key)
+        try:
+            return resp.read()
+        finally:
+            resp.close()
+            resp.release_conn()
+
+    async def download_bytes(self, object_key: str) -> bytes:
+        return await asyncio.to_thread(self._download_sync, object_key)
 
     def _presign_sync(self, object_key: str, expires_seconds: int) -> str:
         return self._presign_client.presigned_get_object(

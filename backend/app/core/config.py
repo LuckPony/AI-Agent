@@ -19,9 +19,25 @@ class Settings(BaseSettings):
     llm_context_window: int = 32768
     token_watermark_warn_ratio: float = 0.75
 
+    # Embedding & ASR 语音转写配置（未单独配置时自动复用 LLM_BASE_URL / LLM_API_KEY）
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dim: int = 1536
+    asr_base_url: str = ""
+    asr_api_key: str = ""
+    asr_model: str = "whisper-1"
+
     # 数据库与中间件
     database_url: str = "postgresql+asyncpg://postgres:123456@127.0.0.1:5432/chief_of_staff"
     redis_url: str = "redis://127.0.0.1:6379/0"
+
+    # FastMCP Streamable HTTP 服务地址与共享 Bearer Token
+    mcp_auth_token: str = "dev-mcp-bearer-token-please-change"
+    mcp_calendar_url: str = "http://127.0.0.1:8001/mcp"
+    mcp_knowledge_url: str = "http://127.0.0.1:8002/mcp"
+    mcp_auto_fallback_local: bool = True
+    voice_inline_fallback: bool = True
 
     # MinIO 对象存储
     minio_endpoint: str = "127.0.0.1:9000"
