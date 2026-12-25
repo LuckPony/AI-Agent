@@ -14,14 +14,16 @@ class AgentState(TypedDict, total=False):
     content_hash: str
     reference_now_iso: str
 
-    # 入口防重与噪音剪枝路由
+    # 入口防重、噪音剪枝、查询与知识召回路由
     dedup_hit: bool
     dedup_hit_count: int
     existing_event: dict[str, Any] | None
-    route_intent: str  # noise_chat | query_schedule | event_intent
+    route_intent: str  # noise_chat | query_schedule | recall_knowledge | event_intent
     query_label: str
     query_results: list[dict[str, Any]]
     weekly_plan_payload: dict[str, Any] | None
+    recalled_reflections: list[dict[str, Any]]
+    recall_answer: str
     communication_draft: dict[str, str] | None
 
     # 解析与双层校验自纠环状态

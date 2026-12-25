@@ -32,6 +32,7 @@ async def _drive_graph_stream(
     final_reply = ""
     saved_event: dict[str, Any] | None = None
     weekly_plan_payload: dict[str, Any] | None = None
+    recalled_reflections: list[dict[str, Any]] = []
     communication_draft: dict[str, str] | None = None
     parse_error: str | None = None
     interrupted_payload: dict[str, Any] | None = None
@@ -46,6 +47,7 @@ async def _drive_graph_stream(
         "validation_error_history": [],
         "executed_nodes": [],
         "node_timings_ms": {},
+        "mcp_calls": [],
         "trace_id": None,
         "thread_id": thread_id,
     }
@@ -70,6 +72,14 @@ async def _drive_graph_stream(
                     metrics["dedup_hit"] = bool(node_output.get("dedup_hit"))
                 elif node_name == "query_node":
                     weekly_plan_payload = node_output.get("weekly_plan_payload")
+                elif node_name == "knowledge_recall_node":
+                    recalled_reflections = list(node_output.get("recalled_reflections") or [])
+                    metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
+                    metrics["completion_tokens"] = node_output.get("completion_tokens", 0)
+                    metrics["total_tokens"] = node_output.get("total_tokens", 0)
+                    metrics["context_watermark_ratio"] = node_output.get(
+                        "context_watermark_ratio", 0.0
+                    )
                 elif node_name == "parse_node":
                     metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
                     metrics["completion_tokens"] = node_output.get("completion_tokens", 0)
@@ -95,6 +105,8 @@ async def _drive_graph_stream(
                     metrics["executed_nodes"] = node_output["executed_nodes"]
                 if "node_timings_ms" in node_output:
                     metrics["node_timings_ms"] = node_output["node_timings_ms"]
+                if "mcp_calls" in node_output:
+                    metrics["mcp_calls"] = node_output["mcp_calls"]
 
         if interrupted_payload is not None:
             snapshot = await graph.aget_state(config)
@@ -130,6 +142,9 @@ async def _drive_graph_stream(
 
         if weekly_plan_payload is not None:
             yield format_sse("weekly_plan", {"plan": weekly_plan_payload})
+
+        if recalled_reflections:
+            yield format_sse("knowledge_recalled", {"items": recalled_reflections})
 
         if communication_draft is not None:
             yield format_sse("communication_draft", communication_draft)

@@ -36,9 +36,9 @@ from app.schemas.agent_intent import (
     validate_intent_semantics,
 )
 from app.schemas.approval import ApprovalType
-from app.schemas.event import EventRead
-from app.services.calendar_service import assemble_weekly_plan, get_sunday_week_bounds
+from app.services.calendar_service import get_sunday_week_bounds
 from app.services.communication_service import generate_communication_draft
+from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
 
@@ -61,6 +61,13 @@ SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周�
 - estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
 """
 
+RECALL_SYSTEM_PROMPT = """你是用户的个人复盘记忆幕僚。
+根据下方通过 knowledge-mcp 从 pgvector 知识库检索出的历史复盘片段，用简洁、结构化的中文回答用户提问。
+要求：
+1. 严格基于检索到的历史记录作答，绝不编造未出现的内容；
+2. 明确指出涉及的事件标题、核心感悟与尚未解决的遗留问题；
+3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
+
 _QUERY_PATTERNS = re.compile(
     r"(?:^(?:本周|这周|下周|上周|今天|明天|后天)?(?:周计划|计划表|日程表|日程|安排|计划)$"
     r"|查日程|查计划"
@@ -70,6 +77,13 @@ _QUERY_PATTERNS = re.compile(
 )
 _QUERY_BLOCK_SIGNALS = re.compile(
     r"(整理|提交|开会|组会|例会|答辩|面试|评审|汇报|报销|修改|推迟|改到|取消|提醒我|设置?提醒|定个?提醒|记得|买|上传|发送|参加|检查|准备|联调|检修)"
+)
+_RECALL_PATTERNS = re.compile(
+    r"(?:(?:上次|之前|历史|过去|以前|回忆|回顾|检索|捞出|查一下|帮我查).{0,16}(?:复盘|感悟|总结|遗留|问题|教训|经验|笔记|知识库|提了什么|说了什么|记录了什么)"
+    r"|(?:复盘|感悟|遗留问题|知识库).{0,10}(?:记录|回忆|检索|搜索|查|看|有哪些|是什么))"
+)
+_RECALL_BLOCK_SIGNALS = re.compile(
+    r"(明天|后天|大后天|今晚|下周|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
 )
 _NOISE_PATTERNS = re.compile(
     r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
@@ -82,6 +96,11 @@ _EVENT_SIGNALS = re.compile(
 def _is_query_schedule(text: str) -> bool:
     """精确率优先的查询意图判定：出现明确建单/修改动作词时严禁短路为查询。"""
     return bool(_QUERY_PATTERNS.search(text)) and not bool(_QUERY_BLOCK_SIGNALS.search(text))
+
+
+def _is_knowledge_recall(text: str) -> bool:
+    """精确率优先的复盘记忆召回意图判定：带未来排期时间词时严禁劫持建单。"""
+    return bool(_RECALL_PATTERNS.search(text)) and not bool(_RECALL_BLOCK_SIGNALS.search(text))
 
 
 def _serialize_event(ev: Event) -> dict[str, Any]:
@@ -158,23 +177,20 @@ async def _query_events_in_range(start_dt: datetime, end_dt: datetime) -> list[d
 async def _build_weekly_plan_payload(
     now_dt: datetime,
     week_offset: int = 0,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any]] | None:
+    _ = now_dt
     try:
-        _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset)
-        async with AsyncSessionLocal() as session:
-            repo = EventRepository(session)
-            scheduled = await repo.list_events_in_range(start_dt, end_dt)
-            unscheduled = await repo.list_unscheduled_active(limit=30)
-        plan = assemble_weekly_plan(
-            scheduled_events=[EventRead.model_validate(r) for r in scheduled],
-            unscheduled_events=[EventRead.model_validate(r) for r in unscheduled],
-            now=now_dt,
-            week_offset=week_offset,
-        )
-        return plan.model_dump(mode="json")
+        return await mcp_client.get_weekly_plan(week_offset=week_offset)
     except Exception as exc:
         logger.warning("weekly_plan_query_skipped", error=str(exc))
         return None
+
+
+async def _search_knowledge_via_mcp(
+    query: str,
+    top_k: int = 3,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    return await mcp_client.search_reflections(query=query, top_k=top_k)
 
 
 async def _find_overlapping_events(
@@ -284,14 +300,16 @@ def route_after_dedup(state: AgentState) -> str:
 
 
 async def route_node(state: AgentState) -> AgentState:
-    """前置分流剪枝节点：0 Token 拦截纯闲聊与日程查询，仅真实事件意图进入主力多模态模型。"""
+    """前置分流剪枝节点：拦截纯闲聊、日程查询与历史复盘召回，仅真实事件意图进入主力多模态模型。"""
     t0 = time.perf_counter()
     user_text = (state.get("user_text") or "").strip()
     has_image = bool(state.get("image_base64"))
 
     route_intent = "event_intent"
     if not has_image:
-        if _is_query_schedule(user_text):
+        if _is_knowledge_recall(user_text):
+            route_intent = "recall_knowledge"
+        elif _is_query_schedule(user_text):
             route_intent = "query_schedule"
         elif _NOISE_PATTERNS.search(user_text) and not _EVENT_SIGNALS.search(user_text):
             route_intent = "noise_chat"
@@ -323,11 +341,13 @@ def route_after_router(state: AgentState) -> str:
         return "reply_node"
     if intent == "query_schedule":
         return "query_node"
+    if intent == "recall_knowledge":
+        return "knowledge_recall_node"
     return "parse_node"
 
 
 async def query_node(state: AgentState) -> AgentState:
-    """日程与周计划查询分支：0 Token 直查 PostgreSQL 并附带周日~周六可视化周计划卡片数据。"""
+    """日程与周计划查询分支：0 Token 直查 PostgreSQL 并经 calendar-ledger-mcp 附带周日~周六周计划卡片。"""
     t0 = time.perf_counter()
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
@@ -361,7 +381,13 @@ async def query_node(state: AgentState) -> AgentState:
         label = f"今天（{start_dt.strftime('%Y-%m-%d')}）"
 
     rows = await _query_events_in_range(start_dt, end_dt)
-    weekly_plan = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
+    raw_weekly = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
+    mcp_calls = list(state.get("mcp_calls") or [])
+    if isinstance(raw_weekly, tuple):
+        weekly_plan, mcp_trace = raw_weekly
+        mcp_calls.append(mcp_trace)
+    else:
+        weekly_plan = raw_weekly
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -373,12 +399,97 @@ async def query_node(state: AgentState) -> AgentState:
         "query_label": label,
         "query_results": rows,
         "weekly_plan_payload": weekly_plan,
+        "mcp_calls": mcp_calls,
         "is_valid": True,
         "final_action": "query_schedule",
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
         "context_watermark_ratio": 0.0,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+def _format_fallback_recall_answer(items: list[dict[str, Any]]) -> str:
+    lines = [f"已通过 `knowledge-mcp` 检索到 **{len(items)}** 条相关历史复盘记录："]
+    for idx, item in enumerate(items, 1):
+        score_pct = round(float(item.get("score") or 0.0) * 100)
+        lines.append(f"{idx}. **{item.get('event_title', '历史事件')}**（相关度 {score_pct}%）")
+        lines.append(f"   - 感悟总结：{item.get('summary', '')}")
+        issues = item.get("open_issues") or []
+        if issues:
+            lines.append("   - 遗留问题：" + "；".join(str(x) for x in issues))
+        actual = item.get("actual_minutes")
+        est = item.get("estimated_minutes")
+        if actual is not None:
+            lines.append(f"   - 实际耗时：{actual} 分钟（预估 {est or 60} 分钟）")
+    return "\n".join(lines)
+
+
+async def knowledge_recall_node(state: AgentState) -> AgentState:
+    """复盘记忆召回分支：通过 knowledge-mcp 检索 pgvector 知识库，并用轻量小模型汇总回答。"""
+    t0 = time.perf_counter()
+    user_text = (state.get("user_text") or "").strip()
+
+    items, mcp_trace = await _search_knowledge_via_mcp(query=user_text, top_k=3)
+    mcp_calls = list(state.get("mcp_calls") or [])
+    mcp_calls.append(mcp_trace)
+
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    watermark = 0.0
+    answer = ""
+
+    if items:
+        context_lines: list[str] = []
+        for idx, item in enumerate(items, 1):
+            issues_str = "；".join(str(x) for x in (item.get("open_issues") or [])) or "无"
+            context_lines.append(
+                f"[{idx}] 事件：{item.get('event_title')} | 分类：{item.get('category')} | "
+                f"实际耗时：{item.get('actual_minutes')}m / 预估：{item.get('estimated_minutes')}m\n"
+                f"    感悟：{item.get('summary')}\n"
+                f"    遗留问题：{issues_str}"
+            )
+        user_prompt = f"用户提问：{user_text}\n\n检索到的历史复盘：\n" + "\n".join(context_lines)
+
+        if settings.llm_api_key:
+            try:
+                resp = await _invoke_llm(
+                    [SystemMessage(content=RECALL_SYSTEM_PROMPT), HumanMessage(content=user_prompt)],
+                    fast=True,
+                )
+                answer = resp.content.strip() if isinstance(resp.content, str) else ""
+                usage = getattr(resp, "usage_metadata", None) or {}
+                prompt_tokens = int(
+                    usage.get("input_tokens") or count_tokens(RECALL_SYSTEM_PROMPT + user_prompt)
+                )
+                completion_tokens = int(usage.get("output_tokens") or count_tokens(answer))
+                total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+                watermark = compute_watermark_ratio(total_tokens)
+            except Exception as exc:
+                logger.warning("knowledge_recall_llm_fallback", error=str(exc))
+
+        if not answer:
+            answer = _format_fallback_recall_answer(items)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["knowledge_recall_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("knowledge_recall_node")
+
+    return {
+        "recalled_reflections": items,
+        "recall_answer": answer,
+        "mcp_calls": mcp_calls,
+        "is_valid": True,
+        "final_action": "knowledge_recall",
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "context_watermark_ratio": watermark,
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
@@ -715,7 +826,6 @@ async def _execute_persist(
                 estimated_minutes=payload.estimated_minutes,
             )
 
-            # 绑定前置依赖 depends_on_titles
             for dep_title in payload.depends_on_titles:
                 upstream = await event_repo.find_latest_by_title(dep_title)
                 if upstream is not None and upstream.id != created.id:
@@ -772,7 +882,6 @@ async def _execute_persist(
                 actor="user-approved" if decision else "agent",
             )
 
-            # 处理 DAG 下游阻塞：顺延或标红
             blocked_list = state.get("blocked_downstream_events") or []
             for item in blocked_list:
                 child = await event_repo.get_by_id(uuid.UUID(str(item["id"])))
@@ -853,7 +962,7 @@ async def persist_node(state: AgentState) -> AgentState:
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """最终回复节点：涵盖防重、闲聊剪枝、查询+周计划卡片、审批结果、沟通文案草稿与 Trace 记录。"""
+    """最终回复节点：涵盖防重、闲聊剪枝、查询+周计划卡片、知识召回、审批结果、沟通草稿与 Trace 记录。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
@@ -878,6 +987,16 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "noise_chat":
         final_action = "noise_pruned"
         reply = "收到！已由前置路由识别为日常交流（0 Token 剪枝），有新日程或提醒随时发我。"
+    elif route_intent == "recall_knowledge":
+        final_action = "knowledge_recall"
+        recalled = state.get("recalled_reflections") or []
+        if not recalled:
+            reply = (
+                "已通过 `knowledge-mcp` 检索历史复盘知识库（pgvector），暂未找到相关记录。"
+                "你可以在承诺账本中点击事项的「复盘」按钮录入感悟与遗留问题。"
+            )
+        else:
+            reply = state.get("recall_answer") or _format_fallback_recall_answer(recalled)
     elif route_intent == "query_schedule":
         final_action = "query_schedule"
         label = state.get("query_label") or "查询时段"
@@ -927,7 +1046,6 @@ async def reply_node(state: AgentState) -> AgentState:
             lines.append(f"\n（本次经过 {retry_count} 轮 Schema 自动纠错后通过校验）")
         reply = "\n".join(lines)
 
-        # 日程发生改期/取消/冲突替换/级联顺延时，顺手生成礼貌沟通草稿（仅起草绝不代发）
         if final_action in {"update", "cancel"} or decision in {
             "replace",
             "reschedule",
@@ -983,6 +1101,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("dedup_node", dedup_node)
     builder.add_node("route_node", route_node)
     builder.add_node("query_node", query_node)
+    builder.add_node("knowledge_recall_node", knowledge_recall_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
     builder.add_node("guard_and_conflict_node", guard_and_conflict_node)
@@ -1002,10 +1121,12 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         {
             "reply_node": "reply_node",
             "query_node": "query_node",
+            "knowledge_recall_node": "knowledge_recall_node",
             "parse_node": "parse_node",
         },
     )
     builder.add_edge("query_node", "reply_node")
+    builder.add_edge("knowledge_recall_node", "reply_node")
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
         "validate_node",
