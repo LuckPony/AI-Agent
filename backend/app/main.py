@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, chat, events, health
+from app.api.routes import auth, chat, events, health, traces
 from app.core.config import settings
 from app.core.database import dispose_engine
 from app.core.logging import configure_logging, get_logger, request_id_ctx_var
@@ -19,7 +19,7 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    logger.info("app_starting", env=settings.app_env, stage="V0-baseline")
+    logger.info("app_starting", env=settings.app_env, stage="V1b-dedup-ledger-trace")
     try:
         await storage_service.ensure_bucket()
         logger.info("minio_bucket_ready", bucket=settings.minio_bucket)
@@ -31,8 +31,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="AI 首席幕僚与跨设备个人 Agent (V0 Baseline)",
-    version="0.1.0",
+    title="AI 首席幕僚与跨设备个人 Agent (V1b)",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -70,3 +70,4 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(events.router)
 app.include_router(chat.router)
+app.include_router(traces.router)

@@ -29,7 +29,7 @@ async def health_check() -> HealthResponse:
     overall_status = "ok" if (db_ok and storage_ok) else "degraded"
     return HealthResponse(
         status=overall_status,
-        stage="V1a-schema-self-correction",
+        stage="V1b-dedup-ledger-trace",
         database="postgresql+asyncpg+pgvector",
         db_connected=db_ok,
         db_error=db_error,
