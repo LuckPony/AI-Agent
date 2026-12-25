@@ -258,6 +258,60 @@ class EventRepository:
             events_by_id=events_map,
         )
 
+    async def list_unscheduled_active(self, limit: int = 30) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(
+                Event.status.notin_(["cancelled", "done"]),
+                Event.start_time.is_(None),
+            )
+            .order_by(desc(Event.created_at))
+            .limit(limit)
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_upcoming_for_reminder(
+        self,
+        now: datetime,
+        window_end: datetime,
+    ) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(
+                Event.status.notin_(["cancelled", "done"]),
+                Event.start_time.is_not(None),
+                Event.start_time >= now,
+                Event.start_time <= window_end,
+                Event.reminder_sent_at.is_(None),
+            )
+            .order_by(asc(Event.start_time))
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def mark_reminder_sent(self, event: Event, sent_at: datetime) -> None:
+        event.reminder_sent_at = sent_at
+        await self._session.commit()
+
+    async def list_today_unfinished(
+        self,
+        day_start: datetime,
+        day_end: datetime,
+    ) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(
+                Event.status.in_(["pending", "in_progress", "blocked"]),
+                Event.start_time.is_not(None),
+                Event.start_time >= day_start,
+                Event.start_time < day_end,
+            )
+            .order_by(asc(Event.start_time))
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
     async def truncate_events(self) -> None:
         await self._session.execute(
             text(

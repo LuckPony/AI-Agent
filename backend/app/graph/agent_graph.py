@@ -36,6 +36,9 @@ from app.schemas.agent_intent import (
     validate_intent_semantics,
 )
 from app.schemas.approval import ApprovalType
+from app.schemas.event import EventRead
+from app.services.calendar_service import assemble_weekly_plan, get_sunday_week_bounds
+from app.services.communication_service import generate_communication_draft
 
 logger = get_logger(__name__)
 
@@ -59,7 +62,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周�
 """
 
 _QUERY_PATTERNS = re.compile(
-    r"(有什么安排|啥安排|日程安排|看看.*(日程|计划|安排)|查一下.*(日程|安排)|本周计划|今天.*安排|明天.*安排|后天.*安排)"
+    r"(周计划|本周计划|下周计划|上周计划|计划表|日程表|查看日程|查日程|看看日程|有什么安排|啥安排|日程安排|干啥|未完成|(本周|这周|下周|上周|今天|明天|后天).*(安排|计划|日程|事))"
 )
 _NOISE_PATTERNS = re.compile(
     r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
@@ -138,6 +141,28 @@ async def _query_events_in_range(start_dt: datetime, end_dt: datetime) -> list[d
         repo = EventRepository(session)
         rows = await repo.list_events_in_range(start_dt, end_dt)
         return [_serialize_event(r) for r in rows]
+
+
+async def _build_weekly_plan_payload(
+    now_dt: datetime,
+    week_offset: int = 0,
+) -> dict[str, Any] | None:
+    try:
+        _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset)
+        async with AsyncSessionLocal() as session:
+            repo = EventRepository(session)
+            scheduled = await repo.list_events_in_range(start_dt, end_dt)
+            unscheduled = await repo.list_unscheduled_active(limit=30)
+        plan = assemble_weekly_plan(
+            scheduled_events=[EventRead.model_validate(r) for r in scheduled],
+            unscheduled_events=[EventRead.model_validate(r) for r in unscheduled],
+            now=now_dt,
+            week_offset=week_offset,
+        )
+        return plan.model_dump(mode="json")
+    except Exception as exc:
+        logger.warning("weekly_plan_query_skipped", error=str(exc))
+        return None
 
 
 async def _find_overlapping_events(
@@ -290,14 +315,27 @@ def route_after_router(state: AgentState) -> str:
 
 
 async def query_node(state: AgentState) -> AgentState:
-    """日程查询分支：确定性查 PostgreSQL 回复今天/明天/后天/本周日程（0 LLM Token）。"""
+    """日程与周计划查询分支：0 Token 直查 PostgreSQL 并附带周日~周六可视化周计划卡片数据。"""
     t0 = time.perf_counter()
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
     user_text = state.get("user_text") or ""
 
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    if "明天" in user_text:
+    week_offset = 0
+    if "下周" in user_text:
+        week_offset = 1
+        _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=1)
+        label = "下周（周日~周六）"
+    elif "上周" in user_text:
+        week_offset = -1
+        _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=-1)
+        label = "上周（周日~周六）"
+    elif any(k in user_text for k in ("本周", "这周", "周计划", "计划表", "日程表")):
+        week_offset = 0
+        _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=0)
+        label = "本周（周日~周六）"
+    elif "明天" in user_text:
         start_dt = day_start + timedelta(days=1)
         end_dt = start_dt + timedelta(days=1)
         label = f"明天（{start_dt.strftime('%Y-%m-%d')}）"
@@ -305,17 +343,13 @@ async def query_node(state: AgentState) -> AgentState:
         start_dt = day_start + timedelta(days=2)
         end_dt = start_dt + timedelta(days=1)
         label = f"后天（{start_dt.strftime('%Y-%m-%d')}）"
-    elif "本周" in user_text or "这周" in user_text:
-        monday = day_start - timedelta(days=day_start.weekday())
-        start_dt = monday
-        end_dt = monday + timedelta(days=7)
-        label = "本周"
     else:
         start_dt = day_start
         end_dt = day_start + timedelta(days=1)
         label = f"今天（{start_dt.strftime('%Y-%m-%d')}）"
 
     rows = await _query_events_in_range(start_dt, end_dt)
+    weekly_plan = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -326,6 +360,7 @@ async def query_node(state: AgentState) -> AgentState:
     return {
         "query_label": label,
         "query_results": rows,
+        "weekly_plan_payload": weekly_plan,
         "is_valid": True,
         "final_action": "query_schedule",
         "prompt_tokens": 0,
@@ -596,12 +631,16 @@ async def approval_node(state: AgentState) -> AgentState:
     executed.append("approval_node")
 
     return {
-        "approval_decision": decision_data if isinstance(decision_data, dict) else {"decision": str(decision_data)},
+        "approval_decision": decision_data
+        if isinstance(decision_data, dict)
+        else {"decision": str(decision_data)},
         "executed_nodes": executed,
     }
 
 
-async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
+async def _execute_persist(
+    state: AgentState,
+) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
     """执行确定性落库逻辑（支持普通创建、替换冲突、改期、并行、高权审批更新/取消、DAG 顺延与标红）。"""
     intent_dict = state.get("validated_intent")
     if not intent_dict:
@@ -632,7 +671,9 @@ async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, st
                     c_ev = await event_repo.get_by_id(uuid.UUID(str(conflict["id"])))
                     if c_ev is not None:
                         old_snap = build_event_snapshot(c_ev)
-                        cancelled = await event_repo.update_event_fields(c_ev, {"status": "cancelled"})
+                        cancelled = await event_repo.update_event_fields(
+                            c_ev, {"status": "cancelled"}
+                        )
                         await ledger_repo.append_version(
                             event=cancelled,
                             change_type="cancel",
@@ -641,7 +682,9 @@ async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, st
                             actor="user-approved",
                         )
             elif decision == "reschedule":
-                custom_start = decision_info.get("new_start_time") or state.get("suggested_slot_iso")
+                custom_start = decision_info.get("new_start_time") or state.get(
+                    "suggested_slot_iso"
+                )
                 if custom_start:
                     start_dt = datetime.fromisoformat(str(custom_start))
                     end_dt = start_dt + timedelta(minutes=payload.estimated_minutes)
@@ -697,6 +740,7 @@ async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, st
             updates: dict[str, Any] = {}
             if payload.start_time is not None:
                 updates["start_time"] = payload.start_time
+                updates["reminder_sent_at"] = None
             if payload.end_time is not None:
                 updates["end_time"] = payload.end_time
             if payload.location is not None:
@@ -730,6 +774,7 @@ async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, st
                             "start_time": datetime.fromisoformat(item["suggested_start_time"]),
                             "end_time": datetime.fromisoformat(item["suggested_end_time"]),
                             "status": "pending",
+                            "reminder_sent_at": None,
                         },
                     )
                     await ledger_repo.append_version(
@@ -796,7 +841,7 @@ async def persist_node(state: AgentState) -> AgentState:
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """最终回复节点：涵盖防重、闲聊剪枝、查询回复、审批结果、正常建单与降级拦截，并记录 Trace。"""
+    """最终回复节点：涵盖防重、闲聊剪枝、查询+周计划卡片、审批结果、沟通文案草稿与 Trace 记录。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
@@ -808,6 +853,8 @@ async def reply_node(state: AgentState) -> AgentState:
     retry_count = int(state.get("retry_count") or 0)
     errors = state.get("validation_errors") or []
     final_action = state.get("final_action") or ("dedup_hit" if dedup_hit else "failed")
+    decision = str((state.get("approval_decision") or {}).get("decision") or "")
+    communication_draft: dict[str, str] | None = None
 
     if dedup_hit and existing:
         hit_count = int(state.get("dedup_hit_count") or 2)
@@ -824,7 +871,7 @@ async def reply_node(state: AgentState) -> AgentState:
         label = state.get("query_label") or "查询时段"
         rows = state.get("query_results") or []
         if not rows:
-            reply = f"{label}目前暂无已排期日程（0 Token 直查 PostgreSQL）。"
+            reply = f"{label}目前暂无已排期日程（0 Token 直查 PostgreSQL），下方已为你展开当周计划图谱。"
         else:
             lines = [f"{label}共有 **{len(rows)}** 项日程："]
             for idx, r in enumerate(rows, 1):
@@ -860,10 +907,30 @@ async def reply_node(state: AgentState) -> AgentState:
         if saved.get("location"):
             lines.append(f"- 地点：{saved['location']}")
         if cascaded:
-            lines.append(f"- 已联动处理 {len(cascaded)} 个下游依赖任务：" + "、".join(c["title"] for c in cascaded))
+            lines.append(
+                f"- 已联动处理 {len(cascaded)} 个下游依赖任务："
+                + "、".join(c["title"] for c in cascaded)
+            )
         if retry_count > 0:
             lines.append(f"\n（本次经过 {retry_count} 轮 Schema 自动纠错后通过校验）")
         reply = "\n".join(lines)
+
+        # 日程发生改期/取消/冲突替换/级联顺延时，顺手生成礼貌沟通草稿（仅起草绝不代发）
+        if final_action in {"update", "cancel"} or decision in {
+            "replace",
+            "reschedule",
+            "cascade_shift",
+        }:
+            raw_start = saved.get("start_time")
+            proposed_dt = datetime.fromisoformat(str(raw_start)) if raw_start else None
+            audience = "导师/相关同事" if saved.get("authority_level") == "high" else "相关伙伴"
+            scenario = f"日程「{saved['title']}」发生变更（{decision or final_action}）"
+            draft_text = await generate_communication_draft(
+                audience=audience,
+                scenario=scenario,
+                proposed_time=proposed_dt,
+            )
+            communication_draft = {"audience": audience, "draft_text": draft_text}
     else:
         action = intent.get("action", "ignore")
         final_action = action
@@ -891,6 +958,7 @@ async def reply_node(state: AgentState) -> AgentState:
 
     return {
         "reply_text": reply,
+        "communication_draft": communication_draft,
         "final_action": final_action,
         "executed_nodes": executed,
         "node_timings_ms": timings,

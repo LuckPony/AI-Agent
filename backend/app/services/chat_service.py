@@ -31,6 +31,8 @@ async def _drive_graph_stream(
     config = {"configurable": {"thread_id": thread_id}}
     final_reply = ""
     saved_event: dict[str, Any] | None = None
+    weekly_plan_payload: dict[str, Any] | None = None
+    communication_draft: dict[str, str] | None = None
     parse_error: str | None = None
     interrupted_payload: dict[str, Any] | None = None
     metrics: dict[str, Any] = {
@@ -66,6 +68,8 @@ async def _drive_graph_stream(
 
                 if node_name == "dedup_node":
                     metrics["dedup_hit"] = bool(node_output.get("dedup_hit"))
+                elif node_name == "query_node":
+                    weekly_plan_payload = node_output.get("weekly_plan_payload")
                 elif node_name == "parse_node":
                     metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
                     metrics["completion_tokens"] = node_output.get("completion_tokens", 0)
@@ -85,6 +89,7 @@ async def _drive_graph_stream(
                 elif node_name == "reply_node":
                     final_reply = node_output.get("reply_text", "")
                     metrics["trace_id"] = node_output.get("trace_id")
+                    communication_draft = node_output.get("communication_draft")
 
                 if "executed_nodes" in node_output:
                     metrics["executed_nodes"] = node_output["executed_nodes"]
@@ -122,6 +127,12 @@ async def _drive_graph_stream(
                 except Exception as exc:
                     logger.warning("presign_url_failed", object_key=obj_key, error=str(exc))
             yield format_sse("event_created", {"event": saved_event})
+
+        if weekly_plan_payload is not None:
+            yield format_sse("weekly_plan", {"plan": weekly_plan_payload})
+
+        if communication_draft is not None:
+            yield format_sse("communication_draft", communication_draft)
 
         yield format_sse("done", {"parse_error": parse_error, "metrics": metrics})
     except Exception as exc:

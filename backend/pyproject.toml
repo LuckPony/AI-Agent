@@ -1,7 +1,7 @@
 [project]
 name = "ai-chief-of-staff-backend"
 version = "0.1.0"
-description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V2a Checkpointer, Guard & Conflict HITL)"
+description = "AI Chief of Staff & Cross-Device Personal Agent Backend (V3 Usable Weekly Plan, ICS & Rollover)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115.0",
@@ -12,6 +12,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30.0",
     "alembic>=1.14.0",
+    "apscheduler>=3.10.4,<4.0",
     "minio>=7.2.10",
     "redis>=5.2.0",
     "pyjwt>=2.10.0",

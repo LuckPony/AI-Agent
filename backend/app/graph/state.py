@@ -21,6 +21,8 @@ class AgentState(TypedDict, total=False):
     route_intent: str  # noise_chat | query_schedule | event_intent
     query_label: str
     query_results: list[dict[str, Any]]
+    weekly_plan_payload: dict[str, Any] | None
+    communication_draft: dict[str, str] | None
 
     # 解析与双层校验自纠环状态
     raw_llm_output: str

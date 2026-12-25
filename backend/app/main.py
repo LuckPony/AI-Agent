@@ -7,13 +7,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, chat, events, health, traces
+from app.api.routes import auth, chat, events, health, schedule, traces
 from app.core.checkpointer import close_checkpointer, init_checkpointer
 from app.core.config import settings
 from app.core.database import dispose_engine
 from app.core.logging import configure_logging, get_logger, request_id_ctx_var
 from app.core.redis_lock import close_redis
 from app.core.storage import storage_service
+from app.workers.scheduler import start_scheduler, stop_scheduler
 
 configure_logging()
 logger = get_logger(__name__)
@@ -21,7 +22,7 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    logger.info("app_starting", env=settings.app_env, stage="V2a-checkpointer-guard-conflict-dag")
+    logger.info("app_starting", env=settings.app_env, stage="V3-usable-weekly-ics-notify-rollover")
     try:
         await init_checkpointer()
     except Exception as exc:
@@ -31,7 +32,12 @@ async def lifespan(_: FastAPI):
         logger.info("minio_bucket_ready", bucket=settings.minio_bucket)
     except Exception as exc:
         logger.warning("minio_init_warning", error=str(exc))
+    try:
+        start_scheduler()
+    except Exception as exc:
+        logger.warning("scheduler_init_warning", error=str(exc))
     yield
+    stop_scheduler()
     await close_checkpointer()
     await close_redis()
     await dispose_engine()
@@ -39,8 +45,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="AI 首席幕僚与跨设备个人 Agent (V2a)",
-    version="0.3.0",
+    title="AI 首席幕僚与跨设备个人 Agent (V3)",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -79,3 +85,4 @@ app.include_router(auth.router)
 app.include_router(events.router)
 app.include_router(chat.router)
 app.include_router(traces.router)
+app.include_router(schedule.router)

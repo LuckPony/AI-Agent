@@ -31,13 +31,26 @@ class Settings(BaseSettings):
     minio_bucket: str = "chief-of-staff-media"
     minio_secure: bool = False
 
-    # 单用户 JWT 鉴权
+    # 单用户 JWT 鉴权 & 独立 .ics 日历订阅令牌
     jwt_secret_key: str = "dev-insecure-secret-key-please-change-in-production-32chars"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 10080
     admin_username: str = "admin"
     admin_password: str = "admin_dev_pass"
     admin_password_hash: str = ""
+    ics_feed_token: str = "dev-ics-feed-token-please-change"
+
+    # 定时调度与多通道兜底推送（可选填写，未填自动跳过不报错）
+    enable_scheduler: bool = True
+    nightly_rollover_hour: int = 21
+    nightly_rollover_minute: int = 30
+    feishu_webhook_url: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_to: str = ""
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
