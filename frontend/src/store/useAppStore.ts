@@ -8,7 +8,7 @@ const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
   content:
-    "你好，我是你的 AI 首席幕僚（V0 工程基线）。\n\n发一段文字或上传一张通知截图，我将通过 LangGraph + SQLAlchemy Async + MinIO 完成解析与持久化。",
+    "你好，我是你的 AI 首席幕僚（V1b：防重 + 承诺账本 + 全链路 Trace）。\n\n发送文字或通知截图，系统会自动做 SHA-256 幂等防重、强契约校验与版本留痕；点击右上角可打开调试抽屉或查看版本回滚。",
 };
 
 interface AppState {
@@ -16,6 +16,7 @@ interface AppState {
   username: string | null;
   messages: ChatMessage[];
   showEventsDrawer: boolean;
+  showDebugDrawer: boolean;
   notifConnected: boolean;
 
   setAuth: (token: string, username: string) => void;
@@ -23,6 +24,7 @@ interface AppState {
   addMessage: (message: ChatMessage) => void;
   updateMessage: (id: string, updater: (prev: ChatMessage) => ChatMessage) => void;
   setShowEventsDrawer: (show: boolean) => void;
+  setShowDebugDrawer: (show: boolean) => void;
   setNotifConnected: (connected: boolean) => void;
 }
 
@@ -31,6 +33,7 @@ export const useAppStore = create<AppState>((set) => ({
   username: localStorage.getItem(USER_STORAGE_KEY),
   messages: [WELCOME_MESSAGE],
   showEventsDrawer: false,
+  showDebugDrawer: false,
   notifConnected: false,
 
   setAuth: (token, username) => {
@@ -47,6 +50,7 @@ export const useAppStore = create<AppState>((set) => ({
       username: null,
       notifConnected: false,
       showEventsDrawer: false,
+      showDebugDrawer: false,
       messages: [WELCOME_MESSAGE],
     });
   },
@@ -60,5 +64,6 @@ export const useAppStore = create<AppState>((set) => ({
     })),
 
   setShowEventsDrawer: (show) => set({ showEventsDrawer: show }),
+  setShowDebugDrawer: (show) => set({ showDebugDrawer: show }),
   setNotifConnected: (connected) => set({ notifConnected: connected }),
 }));
