@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.calendar_anchor import get_local_tz
 
@@ -32,43 +32,36 @@ class EventStatus(StrEnum):
 class ParsedIntentPayload(BaseModel):
     """第一层校验：Pydantic v2 结构与类型强约束契约。"""
 
-    action: EventAction = Field(
-        description="动作枚举：create(新建日程/待办) / update(修改) / cancel(取消) / ignore(闲聊、查询或已发生的过去事件)"
-    )
+    action: EventAction
     title: str | None = Field(default=None, max_length=500)
-    start_time: datetime | None = Field(
-        default=None,
-        description="ISO-8601 带时区时间，例如 2026-12-25T10:00:00+08:00；模糊无时间待办可为 null",
-    )
-    end_time: datetime | None = Field(
-        default=None,
-        description="ISO-8601 带时区结束时间；未明确给出时为 null",
-    )
+    start_time: datetime | None = None
+    end_time: datetime | None = None
     location: str | None = Field(default=None, max_length=300)
     notes: str | None = Field(default=None, max_length=2000)
-    authority_level: AuthorityLevel = Field(
-        default=AuthorityLevel.MEDIUM,
-        description="high(正式会议/答辩/面试/教务硬截止) / medium(常规学习工作) / low(生活杂事/可灵活顺延)",
-    )
-    is_hard_ddl: bool = Field(
-        default=False,
-        description="是否为不可推迟的硬性截止时间或正式会议",
-    )
-    estimated_minutes: int = Field(
-        default=60,
-        ge=5,
-        le=720,
-        description="预估耗时（分钟，范围 5~720）",
-    )
-    depends_on_titles: list[str] = Field(
-        default_factory=list,
-        description="前置依赖任务标题列表（若消息提到“在某事之后/依赖某前置任务”）",
-    )
-    reason: str | None = Field(
-        default=None,
-        max_length=500,
-        description="简短判断理由，尤其是 action=ignore 或时间判断依据",
-    )
+    authority_level: AuthorityLevel = AuthorityLevel.MEDIUM
+    is_hard_ddl: bool = False
+    estimated_minutes: int = Field(default=60, ge=5, le=720)
+    depends_on_titles: list[str] = Field(default_factory=list)
+    reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_ignore_defaults(cls, data: object) -> object:
+        """容错处理：action=ignore 时模型常将 estimated_minutes/authority_level/is_hard_ddl 置 null 或 0，直接回退默认值避免无谓自纠。"""
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        if copied.get("action") == "ignore":
+            est = copied.get("estimated_minutes")
+            if est is None or (isinstance(est, int) and est < 5):
+                copied["estimated_minutes"] = 60
+            if copied.get("authority_level") is None:
+                copied["authority_level"] = "low"
+            if copied.get("is_hard_ddl") is None:
+                copied["is_hard_ddl"] = False
+            if copied.get("depends_on_titles") is None:
+                copied["depends_on_titles"] = []
+        return copied
 
     @field_validator("title", "location", "notes", "reason", mode="before")
     @classmethod
@@ -116,11 +109,7 @@ def validate_intent_semantics(
             errors.append(
                 f"禁止创建早于当前时间的日程：解析出的 start_time={payload.start_time.isoformat()} "
                 f"早于当前时间 {current.isoformat(timespec='seconds')}。"
-                "如果用户输入描述的是已经发生的过去事件（如“昨天已经汇报完了”），或该时刻今天已过且用户未要求改期，请将 action 设为 'ignore' 并在 reason 中说明原因。"
+                "如果用户输入描述的是已经发生的过去事件，或该时刻今天已过且未要求改期，请将 action 设为 'ignore' 并在 reason 中说明原因。"
             )
-
-    if payload.action == EventAction.IGNORE and payload.start_time is not None:
-        # ignore 不入库，但允许保留 None 以保持结构整洁
-        pass
 
     return errors
