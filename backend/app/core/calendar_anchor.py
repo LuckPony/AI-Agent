@@ -49,7 +49,8 @@ def build_anchored_calendar_table(now: datetime | None = None) -> str:
         for day_offset in range(7):
             d = monday_this_week + timedelta(weeks=week_idx, days=day_offset)
             tag = f"/{shortcuts[d]}" if d in shortcuts else ""
-            row_items.append(f"{week_label}{WEEKDAY_ZH[day_offset]}={d.isoformat()}{tag}")
+            day_short = WEEKDAY_ZH[day_offset].removeprefix("周")
+            row_items.append(f"{week_label}{day_short}={d.isoformat()}{tag}")
         lines.append(f"- {week_label}：{' | '.join(row_items)}")
 
     return "\n".join(lines)
