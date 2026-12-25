@@ -4,15 +4,19 @@ import json
 import re
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 from pydantic import SecretStr, ValidationError
 
 from app.core.calendar_anchor import build_anchored_calendar_table, get_now
+from app.core.checkpointer import get_checkpointer
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.hashing import compute_content_hash, compute_watermark_ratio, count_tokens
@@ -31,22 +35,38 @@ from app.schemas.agent_intent import (
     ParsedIntentPayload,
     validate_intent_semantics,
 )
+from app.schemas.approval import ApprovalType
 
 logger = get_logger(__name__)
 
 MAX_SELF_CORRECTION_RETRIES = 3
 
-# 精简版 System Prompt：保持强语义边界，同时压降每轮基础 Token 消耗
-SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周历表，仅输出 1 个合法 JSON 对象（禁止多余文本）：
+# 显式 JSON 键骨架（action 置首位），彻底根治 V1b 中模型漏写 action 的 5 次无谓自纠
+SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周历表，并**仅输出严格符合下方键结构的单个 JSON 对象**（禁止任何多余文字）：
 {calendar_table}
 
-规则：
-1. action: "create"|"update"|"cancel"|"ignore"
-   - 闲聊、感谢、纯查询日程、已完成过去事件、或今天已过且未要求改期的时刻 -> 必须 "ignore"（严禁私自篡改日期）。
-   - 明确未来日程/DDL/无具体时间待办 -> "create"；明确要求修改已有日程 -> "update"。
-2. 字段：title(string|null)、start_time/end_time(带+08:00的ISO-8601或null)、location/notes(string|null)、authority_level("high"|"medium"|"low")、is_hard_ddl(bool)、estimated_minutes(int 5~720,默认60)、depends_on_titles(string[])、reason(string)。
-   - high: 正式答辩/导师会议/面试/教务硬截止；medium: 常规任务；low: 杂事/闲聊。
+必须包含全部键（不可遗漏 "action"）：
+{{"action":"create|update|cancel|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"reason":""}}
+
+判定规则：
+- action:
+  * "ignore": 闲聊、感谢、纯查询日程、已完成过去事件、或今天已过且未要求改期的时刻（严禁私自篡改日期）。
+  * "create": 明确未来日程、DDL、或无具体时间的待办事项。
+  * "update": 明确要求修改/推迟/改期已有日程；"cancel": 明确取消已有日程。
+- start_time / end_time: 带 +08:00 时区的 ISO-8601 字符串或 null。
+- authority_level: "high"(答辩/导师会议/面试/教务硬截止) | "medium"(常规) | "low"(杂事)。
+- estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
 """
+
+_QUERY_PATTERNS = re.compile(
+    r"(有什么安排|啥安排|日程安排|看看.*(日程|计划|安排)|查一下.*(日程|安排)|本周计划|今天.*安排|明天.*安排|后天.*安排)"
+)
+_NOISE_PATTERNS = re.compile(
+    r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
+)
+_EVENT_SIGNALS = re.compile(
+    r"(明天|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|提醒|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
+)
 
 
 def _serialize_event(ev: Event) -> dict[str, Any]:
@@ -72,14 +92,14 @@ def _serialize_event(ev: Event) -> dict[str, Any]:
     }
 
 
-def _get_llm() -> ChatOpenAI:
+def _get_llm(fast: bool = False) -> ChatOpenAI:
     if not settings.llm_api_key:
         raise RuntimeError("未配置 LLM_API_KEY，请检查 backend/.env 文件。")
     return ChatOpenAI(
         base_url=settings.llm_base_url,
         api_key=SecretStr(settings.llm_api_key),
-        model=settings.llm_model,
-        temperature=settings.llm_temperature,
+        model=settings.llm_fast_model if fast else settings.llm_model,
+        temperature=0.0 if fast else settings.llm_temperature,
     )
 
 
@@ -98,8 +118,8 @@ def _extract_json_block(raw: str) -> dict[str, Any]:
     return data
 
 
-async def _invoke_llm(messages: list[SystemMessage | HumanMessage]) -> Any:
-    llm = _get_llm()
+async def _invoke_llm(messages: list[SystemMessage | HumanMessage], fast: bool = False) -> Any:
+    llm = _get_llm(fast=fast)
     return await llm.ainvoke(messages)
 
 
@@ -111,6 +131,46 @@ async def _lookup_content_hash(content_hash: str) -> tuple[int, dict[str, Any]] 
             return None
         record, event = found
         return record.hit_count, _serialize_event(event)
+
+
+async def _query_events_in_range(start_dt: datetime, end_dt: datetime) -> list[dict[str, Any]]:
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        rows = await repo.list_events_in_range(start_dt, end_dt)
+        return [_serialize_event(r) for r in rows]
+
+
+async def _find_overlapping_events(
+    start_dt: datetime,
+    end_dt: datetime,
+    exclude_event_id: uuid.UUID | None = None,
+) -> list[dict[str, Any]]:
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        rows = await repo.find_overlapping_events(start_dt, end_dt, exclude_event_id=exclude_event_id)
+        return [_serialize_event(r) for r in rows]
+
+
+async def _suggest_next_slot(desired_start: datetime, duration_minutes: int) -> datetime:
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        return await repo.suggest_next_free_slot(desired_start, duration_minutes)
+
+
+async def _find_target_event_by_title(title: str) -> dict[str, Any] | None:
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        found = await repo.find_latest_by_title(title)
+        return _serialize_event(found) if found is not None else None
+
+
+async def _find_blocked_downstream(
+    root_event_id: uuid.UUID,
+    new_upstream_end: datetime,
+) -> list[dict[str, Any]]:
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        return await repo.find_blocked_downstream(root_event_id, new_upstream_end)
 
 
 async def _record_trace(state: AgentState, final_action: str, duration_ms: float) -> str | None:
@@ -144,12 +204,9 @@ async def _record_trace(state: AgentState, final_action: str, duration_ms: float
 
 
 async def dedup_node(state: AgentState) -> AgentState:
-    """入口节点 0：基于 SHA-256 content_hash 拦截重复投递，命中时零 Token 直接短路。"""
+    """入口节点 0：基于 SHA-256 content_hash 拦截重复投递，命中时零 Token 短路。"""
     t0 = time.perf_counter()
-    content_hash = state.get("content_hash") or compute_content_hash(
-        state.get("user_text") or ""
-    )
-
+    content_hash = state.get("content_hash") or compute_content_hash(state.get("user_text") or "")
     hit_info = await _lookup_content_hash(content_hash)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -186,11 +243,102 @@ async def dedup_node(state: AgentState) -> AgentState:
 
 
 def route_after_dedup(state: AgentState) -> str:
-    return "reply_node" if state.get("dedup_hit") else "parse_node"
+    return "reply_node" if state.get("dedup_hit") else "route_node"
+
+
+async def route_node(state: AgentState) -> AgentState:
+    """前置分流剪枝节点：0 Token 拦截纯闲聊与日程查询，仅真实事件意图进入主力多模态模型。"""
+    t0 = time.perf_counter()
+    user_text = (state.get("user_text") or "").strip()
+    has_image = bool(state.get("image_base64"))
+
+    route_intent = "event_intent"
+    if not has_image:
+        if _QUERY_PATTERNS.search(user_text):
+            route_intent = "query_schedule"
+        elif _NOISE_PATTERNS.search(user_text) and not _EVENT_SIGNALS.search(user_text):
+            route_intent = "noise_chat"
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["route_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("route_node")
+
+    update: AgentState = {
+        "route_intent": route_intent,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+    if route_intent == "noise_chat":
+        update["is_valid"] = True
+        update["final_action"] = "noise_pruned"
+        update["prompt_tokens"] = 0
+        update["completion_tokens"] = 0
+        update["total_tokens"] = 0
+        update["context_watermark_ratio"] = 0.0
+    return update
+
+
+def route_after_router(state: AgentState) -> str:
+    intent = state.get("route_intent")
+    if intent == "noise_chat":
+        return "reply_node"
+    if intent == "query_schedule":
+        return "query_node"
+    return "parse_node"
+
+
+async def query_node(state: AgentState) -> AgentState:
+    """日程查询分支：确定性查 PostgreSQL 回复今天/明天/后天/本周日程（0 LLM Token）。"""
+    t0 = time.perf_counter()
+    now_iso = state.get("reference_now_iso")
+    now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
+    user_text = state.get("user_text") or ""
+
+    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if "明天" in user_text:
+        start_dt = day_start + timedelta(days=1)
+        end_dt = start_dt + timedelta(days=1)
+        label = f"明天（{start_dt.strftime('%Y-%m-%d')}）"
+    elif "后天" in user_text:
+        start_dt = day_start + timedelta(days=2)
+        end_dt = start_dt + timedelta(days=1)
+        label = f"后天（{start_dt.strftime('%Y-%m-%d')}）"
+    elif "本周" in user_text or "这周" in user_text:
+        monday = day_start - timedelta(days=day_start.weekday())
+        start_dt = monday
+        end_dt = monday + timedelta(days=7)
+        label = "本周"
+    else:
+        start_dt = day_start
+        end_dt = day_start + timedelta(days=1)
+        label = f"今天（{start_dt.strftime('%Y-%m-%d')}）"
+
+    rows = await _query_events_in_range(start_dt, end_dt)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["query_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("query_node")
+
+    return {
+        "query_label": label,
+        "query_results": rows,
+        "is_valid": True,
+        "final_action": "query_schedule",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "context_watermark_ratio": 0.0,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
 
 
 async def parse_node(state: AgentState) -> AgentState:
-    """节点 1：注入精简锚定周历表解析意图；自纠轮次自动回喂历史校验报错。"""
+    """节点 1：注入锚定周历表 + 显式 JSON 键骨架解析意图；自纠轮次自动回喂历史报错。"""
     t0 = time.perf_counter()
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
@@ -245,13 +393,6 @@ async def parse_node(state: AgentState) -> AgentState:
     new_completion_tokens = int(state.get("completion_tokens") or 0) + turn_completion_tokens
     new_total_tokens = int(state.get("total_tokens") or 0) + turn_total_tokens
     watermark = compute_watermark_ratio(new_total_tokens)
-
-    if watermark >= settings.token_watermark_warn_ratio:
-        logger.warning(
-            "token_watermark_high",
-            total_tokens=new_total_tokens,
-            ratio=watermark,
-        )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -331,7 +472,7 @@ async def validate_node(state: AgentState) -> AgentState:
 
 def route_after_validate(state: AgentState) -> str:
     if state.get("is_valid"):
-        return "persist_node"
+        return "guard_and_conflict_node"
 
     retry_count = int(state.get("retry_count") or 0)
     max_retries = int(state.get("max_retries") or MAX_SELF_CORRECTION_RETRIES)
@@ -340,83 +481,304 @@ def route_after_validate(state: AgentState) -> str:
     return "reply_node"
 
 
-async def persist_node(state: AgentState) -> AgentState:
-    """节点 3：写入 PostgreSQL 事件主表 + Commitment Ledger 版本快照 + content_hash 防重表。"""
+async def guard_and_conflict_node(state: AgentState) -> AgentState:
+    """确定性安全与冲突守卫：Scope Guard 高权威门禁 + SQL 区间重叠 + DAG 下游阻塞检测。"""
     t0 = time.perf_counter()
     intent_dict = state.get("validated_intent")
-    saved_event: dict[str, Any] | None = None
-    final_action = "ignore"
+    needs_approval = False
+    approval_payload: dict[str, Any] | None = None
+    conflicts: list[dict[str, Any]] = []
+    target_event: dict[str, Any] | None = None
+    blocked_downstream: list[dict[str, Any]] = []
+    suggested_slot_iso: str | None = None
 
     if intent_dict:
         payload = ParsedIntentPayload.model_validate(intent_dict)
-        final_action = payload.action.value
-        source_type = "image" if state.get("image_base64") else "text"
-        content_hash = state.get("content_hash")
+
+        # 1. 高权威写权限门禁（update / cancel）+ DAG 下游因果阻塞检测
+        if payload.action in {EventAction.UPDATE, EventAction.CANCEL} and payload.title:
+            target_event = await _find_target_event_by_title(payload.title)
+            if target_event is not None:
+                target_uuid = uuid.UUID(str(target_event["id"]))
+                is_high_auth = (
+                    target_event.get("authority_level") == "high"
+                    or bool(target_event.get("is_hard_ddl"))
+                )
+
+                if payload.action == EventAction.UPDATE and payload.start_time is not None:
+                    est = int(target_event.get("estimated_minutes") or payload.estimated_minutes)
+                    new_end = payload.end_time or (payload.start_time + timedelta(minutes=est))
+                    blocked_downstream = await _find_blocked_downstream(target_uuid, new_end)
+                    conflicts = await _find_overlapping_events(
+                        payload.start_time, new_end, exclude_event_id=target_uuid
+                    )
+
+                if is_high_auth:
+                    needs_approval = True
+                    action_cn = "取消" if payload.action == EventAction.CANCEL else "修改"
+                    approval_payload = {
+                        "approval_type": ApprovalType.HIGH_AUTHORITY_GUARD.value,
+                        "summary": (
+                            f"【Scope Guard 拦截】「{target_event['title']}」属于高权威/硬DDL正式日程，"
+                            f"禁止无审批直接{action_cn}，请确认是否授权执行。"
+                        ),
+                        "target_event": target_event,
+                        "proposed_intent": intent_dict,
+                        "conflicts": conflicts,
+                        "blocked_downstream": blocked_downstream,
+                    }
+                elif blocked_downstream:
+                    needs_approval = True
+                    approval_payload = {
+                        "approval_type": ApprovalType.DAG_CASCADE.value,
+                        "summary": (
+                            f"推迟「{target_event['title']}」将导致 {len(blocked_downstream)} 个下游依赖任务时间倒挂，"
+                            "请选择一键顺延所有下游，或仅标红阻塞。"
+                        ),
+                        "target_event": target_event,
+                        "proposed_intent": intent_dict,
+                        "blocked_downstream": blocked_downstream,
+                    }
+
+        # 2. 新建日程 SQL 区间重叠冲突检测
+        if (
+            not needs_approval
+            and payload.action == EventAction.CREATE
+            and payload.start_time is not None
+        ):
+            eff_end = payload.end_time or (
+                payload.start_time + timedelta(minutes=payload.estimated_minutes)
+            )
+            conflicts = await _find_overlapping_events(payload.start_time, eff_end)
+            if conflicts:
+                needs_approval = True
+                slot = await _suggest_next_slot(payload.start_time, payload.estimated_minutes)
+                suggested_slot_iso = slot.isoformat()
+                approval_payload = {
+                    "approval_type": ApprovalType.TIME_CONFLICT.value,
+                    "summary": (
+                        f"新日程「{payload.title}」与 {len(conflicts)} 个已有日程时间重叠，"
+                        "请选择：替换原日程 / 采纳推荐改期 / 并行合并。"
+                    ),
+                    "proposed_intent": intent_dict,
+                    "conflicts": conflicts,
+                    "suggested_slot": suggested_slot_iso,
+                }
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["guard_and_conflict_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("guard_and_conflict_node")
+
+    return {
+        "needs_approval": needs_approval,
+        "approval_payload": approval_payload,
+        "conflict_events": conflicts,
+        "target_event": target_event,
+        "blocked_downstream_events": blocked_downstream,
+        "suggested_slot_iso": suggested_slot_iso,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+def route_after_guard(state: AgentState) -> str:
+    return "approval_node" if state.get("needs_approval") else "persist_node"
+
+
+async def approval_node(state: AgentState) -> AgentState:
+    """HITL 人工审批节点：通过 LangGraph interrupt() 持久挂起状态机并等待用户决策恢复。"""
+    payload = state.get("approval_payload") or {}
+    decision_data = interrupt(payload)
+
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("approval_node")
+
+    return {
+        "approval_decision": decision_data if isinstance(decision_data, dict) else {"decision": str(decision_data)},
+        "executed_nodes": executed,
+    }
+
+
+async def _execute_persist(state: AgentState) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
+    """执行确定性落库逻辑（支持普通创建、替换冲突、改期、并行、高权审批更新/取消、DAG 顺延与标红）。"""
+    intent_dict = state.get("validated_intent")
+    if not intent_dict:
+        return None, "ignore", []
+
+    payload = ParsedIntentPayload.model_validate(intent_dict)
+    decision_info = state.get("approval_decision") or {}
+    decision = str(decision_info.get("decision") or "")
+
+    if decision == "reject":
+        return None, "approval_rejected", []
+
+    source_type = "image" if state.get("image_base64") else "text"
+    content_hash = state.get("content_hash")
+    cascaded_events: list[dict[str, Any]] = []
+
+    async with AsyncSessionLocal() as session:
+        event_repo = EventRepository(session)
+        ledger_repo = LedgerRepository(session)
+        hash_repo = ContentHashRepository(session)
 
         if payload.action == EventAction.CREATE and payload.title:
-            async with AsyncSessionLocal() as session:
-                event_repo = EventRepository(session)
-                ledger_repo = LedgerRepository(session)
-                hash_repo = ContentHashRepository(session)
+            start_dt = payload.start_time
+            end_dt = payload.end_time
 
-                created = await event_repo.create_event(
-                    title=payload.title,
-                    start_time=payload.start_time,
-                    end_time=payload.end_time,
-                    location=payload.location,
-                    source_type=source_type,
-                    source_text=state.get("user_text") or None,
-                    image_object_key=state.get("image_object_key"),
-                    notes=payload.notes,
-                    authority_level=payload.authority_level.value,
-                    is_hard_ddl=payload.is_hard_ddl,
-                    estimated_minutes=payload.estimated_minutes,
-                )
-                await ledger_repo.append_version(
-                    event=created,
-                    change_type="create",
-                    old_snapshot=None,
-                    source_text=state.get("user_text") or None,
-                    source_object_key=state.get("image_object_key"),
-                    actor="agent",
-                )
-                if content_hash:
-                    await hash_repo.register_hash(
-                        content_hash=content_hash,
-                        source_type=source_type,
-                        event_id=created.id,
-                        raw_preview=state.get("user_text") or payload.title,
-                    )
-                saved_event = _serialize_event(created)
-
-        elif payload.action == EventAction.UPDATE and payload.title:
-            async with AsyncSessionLocal() as session:
-                event_repo = EventRepository(session)
-                ledger_repo = LedgerRepository(session)
-
-                target = await event_repo.find_latest_by_title(payload.title)
-                if target is not None:
-                    old_snap = build_event_snapshot(target)
-                    updates: dict[str, Any] = {}
-                    if payload.start_time is not None:
-                        updates["start_time"] = payload.start_time
-                    if payload.end_time is not None:
-                        updates["end_time"] = payload.end_time
-                    if payload.location is not None:
-                        updates["location"] = payload.location
-                    if payload.notes is not None:
-                        updates["notes"] = payload.notes
-                    if updates:
-                        updated = await event_repo.update_event_fields(target, updates)
+            if decision == "replace":
+                for conflict in state.get("conflict_events") or []:
+                    c_ev = await event_repo.get_by_id(uuid.UUID(str(conflict["id"])))
+                    if c_ev is not None:
+                        old_snap = build_event_snapshot(c_ev)
+                        cancelled = await event_repo.update_event_fields(c_ev, {"status": "cancelled"})
                         await ledger_repo.append_version(
-                            event=updated,
-                            change_type="update",
+                            event=cancelled,
+                            change_type="cancel",
                             old_snapshot=old_snap,
-                            source_text=state.get("user_text") or None,
-                            source_object_key=state.get("image_object_key"),
-                            actor="agent",
+                            source_text=f"冲突审批替换为：{payload.title}",
+                            actor="user-approved",
                         )
-                        saved_event = _serialize_event(updated)
+            elif decision == "reschedule":
+                custom_start = decision_info.get("new_start_time") or state.get("suggested_slot_iso")
+                if custom_start:
+                    start_dt = datetime.fromisoformat(str(custom_start))
+                    end_dt = start_dt + timedelta(minutes=payload.estimated_minutes)
+
+            created = await event_repo.create_event(
+                title=payload.title,
+                start_time=start_dt,
+                end_time=end_dt,
+                location=payload.location,
+                source_type=source_type,
+                source_text=state.get("user_text") or None,
+                image_object_key=state.get("image_object_key"),
+                notes=payload.notes,
+                authority_level=payload.authority_level.value,
+                is_hard_ddl=payload.is_hard_ddl,
+                estimated_minutes=payload.estimated_minutes,
+            )
+
+            # 绑定前置依赖 depends_on_titles
+            for dep_title in payload.depends_on_titles:
+                upstream = await event_repo.find_latest_by_title(dep_title)
+                if upstream is not None and upstream.id != created.id:
+                    await event_repo.add_dependency(created.id, upstream.id)
+
+            await ledger_repo.append_version(
+                event=created,
+                change_type="create",
+                old_snapshot=None,
+                source_text=state.get("user_text") or None,
+                source_object_key=state.get("image_object_key"),
+                actor="user-approved" if decision else "agent",
+            )
+            if content_hash:
+                await hash_repo.register_hash(
+                    content_hash=content_hash,
+                    source_type=source_type,
+                    event_id=created.id,
+                    raw_preview=state.get("user_text") or payload.title,
+                )
+            return _serialize_event(created), "create", cascaded_events
+
+        if payload.action == EventAction.UPDATE and payload.title:
+            target_meta = state.get("target_event")
+            target = (
+                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])))
+                if target_meta
+                else await event_repo.find_latest_by_title(payload.title)
+            )
+            if target is None:
+                return None, "update", []
+
+            old_snap = build_event_snapshot(target)
+            updates: dict[str, Any] = {}
+            if payload.start_time is not None:
+                updates["start_time"] = payload.start_time
+            if payload.end_time is not None:
+                updates["end_time"] = payload.end_time
+            if payload.location is not None:
+                updates["location"] = payload.location
+            if payload.notes is not None:
+                updates["notes"] = payload.notes
+            if not updates:
+                return _serialize_event(target), "update", []
+
+            updated = await event_repo.update_event_fields(target, updates)
+            await ledger_repo.append_version(
+                event=updated,
+                change_type="update",
+                old_snapshot=old_snap,
+                source_text=state.get("user_text") or None,
+                source_object_key=state.get("image_object_key"),
+                actor="user-approved" if decision else "agent",
+            )
+
+            # 处理 DAG 下游阻塞：顺延或标红
+            blocked_list = state.get("blocked_downstream_events") or []
+            for item in blocked_list:
+                child = await event_repo.get_by_id(uuid.UUID(str(item["id"])))
+                if child is None:
+                    continue
+                c_old = build_event_snapshot(child)
+                if decision == "cascade_shift":
+                    c_upd = await event_repo.update_event_fields(
+                        child,
+                        {
+                            "start_time": datetime.fromisoformat(item["suggested_start_time"]),
+                            "end_time": datetime.fromisoformat(item["suggested_end_time"]),
+                            "status": "pending",
+                        },
+                    )
+                    await ledger_repo.append_version(
+                        event=c_upd,
+                        change_type="update",
+                        old_snapshot=c_old,
+                        source_text=f"上游「{updated.title}」推迟触发级联顺延",
+                        actor="dag-cascade",
+                    )
+                    cascaded_events.append(_serialize_event(c_upd))
+                else:
+                    c_upd = await event_repo.update_event_fields(child, {"status": "blocked"})
+                    await ledger_repo.append_version(
+                        event=c_upd,
+                        change_type="update",
+                        old_snapshot=c_old,
+                        source_text=f"上游「{updated.title}」推迟导致下游阻塞标红",
+                        actor="dag-cascade",
+                    )
+                    cascaded_events.append(_serialize_event(c_upd))
+
+            return _serialize_event(updated), "update", cascaded_events
+
+        if payload.action == EventAction.CANCEL and payload.title:
+            target_meta = state.get("target_event")
+            target = (
+                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])))
+                if target_meta
+                else await event_repo.find_latest_by_title(payload.title)
+            )
+            if target is None:
+                return None, "cancel", []
+            old_snap = build_event_snapshot(target)
+            cancelled = await event_repo.update_event_fields(target, {"status": "cancelled"})
+            await ledger_repo.append_version(
+                event=cancelled,
+                change_type="cancel",
+                old_snapshot=old_snap,
+                source_text=state.get("user_text") or None,
+                actor="user-approved" if decision else "agent",
+            )
+            return _serialize_event(cancelled), "cancel", []
+
+    return None, payload.action.value, []
+
+
+async def persist_node(state: AgentState) -> AgentState:
+    t0 = time.perf_counter()
+    saved_event, final_action, cascaded_events = await _execute_persist(state)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -426,6 +788,7 @@ async def persist_node(state: AgentState) -> AgentState:
 
     return {
         "saved_event": saved_event,
+        "cascaded_events": cascaded_events,
         "final_action": final_action,
         "executed_nodes": executed,
         "node_timings_ms": timings,
@@ -433,12 +796,14 @@ async def persist_node(state: AgentState) -> AgentState:
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """节点 4：生成回复并持久化本次全链路 AgentTrace。"""
+    """最终回复节点：涵盖防重、闲聊剪枝、查询回复、审批结果、正常建单与降级拦截，并记录 Trace。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
+    route_intent = state.get("route_intent")
     is_valid = bool(state.get("is_valid"))
     saved = state.get("saved_event")
+    cascaded = state.get("cascaded_events") or []
     intent = state.get("validated_intent") or {}
     retry_count = int(state.get("retry_count") or 0)
     errors = state.get("validation_errors") or []
@@ -451,6 +816,25 @@ async def reply_node(state: AgentState) -> AgentState:
             f"- 复用已有日程：**{existing['title']}**（v{existing.get('version', 1)}）"
             + (f"\n- 时间：{existing['start_time']}" if existing.get("start_time") else "")
         )
+    elif route_intent == "noise_chat":
+        final_action = "noise_pruned"
+        reply = "收到！已由前置路由识别为日常交流（0 Token 剪枝），有新日程或提醒随时发我。"
+    elif route_intent == "query_schedule":
+        final_action = "query_schedule"
+        label = state.get("query_label") or "查询时段"
+        rows = state.get("query_results") or []
+        if not rows:
+            reply = f"{label}目前暂无已排期日程（0 Token 直查 PostgreSQL）。"
+        else:
+            lines = [f"{label}共有 **{len(rows)}** 项日程："]
+            for idx, r in enumerate(rows, 1):
+                t_str = str(r.get("start_time") or "")[11:16] or "全天"
+                loc = f" @ {r['location']}" if r.get("location") else ""
+                flag = " [阻塞]" if r.get("status") == "blocked" else ""
+                lines.append(f"{idx}. `{t_str}` **{r['title']}**{loc}{flag}")
+            reply = "\n".join(lines)
+    elif final_action == "approval_rejected":
+        reply = "已按你的审批取消本次操作，原日程与承诺账本保持不变。"
     elif not is_valid:
         final_action = "validation_failed"
         err_text = "\n".join(f"- {e}" for e in errors)
@@ -462,7 +846,11 @@ async def reply_node(state: AgentState) -> AgentState:
         authority_map = {"high": "高权威", "medium": "常规", "low": "低优"}
         auth_label = authority_map.get(saved.get("authority_level", "medium"), "常规")
         ver = saved.get("version", 1)
-        prefix = "已更新日程并记入承诺账本" if final_action == "update" else "已为你记录日程"
+        prefix_map = {
+            "update": "已更新日程并记入承诺账本",
+            "cancel": "已按审批取消日程并留痕",
+        }
+        prefix = prefix_map.get(final_action, "已为你记录日程")
         lines = [f"{prefix}：**{saved['title']}**（{auth_label} · v{ver}）"]
         if saved.get("start_time"):
             time_range = saved["start_time"]
@@ -471,12 +859,8 @@ async def reply_node(state: AgentState) -> AgentState:
             lines.append(f"- 时间：{time_range}")
         if saved.get("location"):
             lines.append(f"- 地点：{saved['location']}")
-        lines.append(
-            f"- 预估耗时：{saved.get('estimated_minutes', 60)} 分钟"
-            + (" · 硬 DDL" if saved.get("is_hard_ddl") else "")
-        )
-        if saved.get("notes"):
-            lines.append(f"- 备注：{saved['notes']}")
+        if cascaded:
+            lines.append(f"- 已联动处理 {len(cascaded)} 个下游依赖任务：" + "、".join(c["title"] for c in cascaded))
         if retry_count > 0:
             lines.append(f"\n（本次经过 {retry_count} 轮 Schema 自动纠错后通过校验）")
         reply = "\n".join(lines)
@@ -486,13 +870,8 @@ async def reply_node(state: AgentState) -> AgentState:
         reason = intent.get("reason")
         if action == "ignore":
             reply = f"收到！本次未写入日程表。{f'（原因：{reason}）' if reason else ''}"
-        elif action == "update":
-            reply = f"未在账本中找到标题匹配「{intent.get('title') or ''}」的既有日程，请确认事项名称或先新建。"
         else:
-            reply = (
-                f"已识别到 `{action}` 意图（{intent.get('title') or '未命名'}），"
-                "高权威取消门禁与冲突审批将在 V2a 阶段正式接入。"
-            )
+            reply = f"未在账本中找到标题匹配「{intent.get('title') or ''}」的既有日程，请确认事项名称。"
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -506,7 +885,9 @@ async def reply_node(state: AgentState) -> AgentState:
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
-    trace_id = await _record_trace(trace_state, final_action=final_action, duration_ms=total_duration_ms)
+    trace_id = await _record_trace(
+        trace_state, final_action=final_action, duration_ms=total_duration_ms
+    )
 
     return {
         "reply_text": reply,
@@ -517,11 +898,15 @@ async def reply_node(state: AgentState) -> AgentState:
     }
 
 
-def build_agent_graph():
+def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder = StateGraph(AgentState)
     builder.add_node("dedup_node", dedup_node)
+    builder.add_node("route_node", route_node)
+    builder.add_node("query_node", query_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
+    builder.add_node("guard_and_conflict_node", guard_and_conflict_node)
+    builder.add_node("approval_node", approval_node)
     builder.add_node("persist_node", persist_node)
     builder.add_node("reply_node", reply_node)
 
@@ -529,24 +914,54 @@ def build_agent_graph():
     builder.add_conditional_edges(
         "dedup_node",
         route_after_dedup,
+        {"reply_node": "reply_node", "route_node": "route_node"},
+    )
+    builder.add_conditional_edges(
+        "route_node",
+        route_after_router,
         {
             "reply_node": "reply_node",
+            "query_node": "query_node",
             "parse_node": "parse_node",
         },
     )
+    builder.add_edge("query_node", "reply_node")
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
         "validate_node",
         route_after_validate,
         {
-            "persist_node": "persist_node",
+            "guard_and_conflict_node": "guard_and_conflict_node",
             "parse_node": "parse_node",
             "reply_node": "reply_node",
         },
     )
+    builder.add_conditional_edges(
+        "guard_and_conflict_node",
+        route_after_guard,
+        {"approval_node": "approval_node", "persist_node": "persist_node"},
+    )
+    builder.add_edge("approval_node", "persist_node")
     builder.add_edge("persist_node", "reply_node")
     builder.add_edge("reply_node", END)
-    return builder.compile()
+
+    return builder.compile(checkpointer=checkpointer)
 
 
-agent_graph = build_agent_graph()
+_fallback_memory_saver = MemorySaver()
+_runtime_graph: Any = None
+
+
+def get_runtime_graph():
+    """运行时优先使用已初始化的 PostgreSQL Checkpointer；离线测试自动降级为 MemorySaver。"""
+    global _runtime_graph
+    pg_saver = get_checkpointer()
+    if pg_saver is not None:
+        if _runtime_graph is None or getattr(_runtime_graph, "checkpointer", None) is not pg_saver:
+            _runtime_graph = build_agent_graph(checkpointer=pg_saver)
+        return _runtime_graph
+    return build_agent_graph(checkpointer=_fallback_memory_saver)
+
+
+# 兼容旧测试模块直接引用
+agent_graph = build_agent_graph(checkpointer=_fallback_memory_saver)

@@ -4,8 +4,9 @@ from typing import Any, TypedDict
 
 
 class AgentState(TypedDict, total=False):
-    # 输入层（保持 100% 可 JSON 序列化，适配后续 langgraph-checkpoint-postgres）
+    # 输入层（全部保持可 JSON 序列化，适配 langgraph-checkpoint-postgres）
     request_id: str
+    thread_id: str
     user_text: str
     image_base64: str | None
     image_mime: str | None
@@ -13,10 +14,13 @@ class AgentState(TypedDict, total=False):
     content_hash: str
     reference_now_iso: str
 
-    # 入口防重状态
+    # 入口防重与噪音剪枝路由
     dedup_hit: bool
     dedup_hit_count: int
     existing_event: dict[str, Any] | None
+    route_intent: str  # noise_chat | query_schedule | event_intent
+    query_label: str
+    query_results: list[dict[str, Any]]
 
     # 解析与双层校验自纠环状态
     raw_llm_output: str
@@ -28,8 +32,18 @@ class AgentState(TypedDict, total=False):
     max_retries: int
     parse_error: str | None
 
+    # Scope Guard 门禁 + 时间冲突 + DAG 阻塞 + 人工审批
+    needs_approval: bool
+    approval_payload: dict[str, Any] | None
+    approval_decision: dict[str, Any] | None
+    conflict_events: list[dict[str, Any]]
+    target_event: dict[str, Any] | None
+    blocked_downstream_events: list[dict[str, Any]]
+    suggested_slot_iso: str | None
+
     # 入库节点输出
     saved_event: dict[str, Any] | None
+    cascaded_events: list[dict[str, Any]]
     final_action: str
 
     # 回复节点输出
