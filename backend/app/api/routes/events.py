@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -14,6 +14,11 @@ from app.core.storage import storage_service
 from app.models.event import Event
 from app.repositories.event_repo import EventRepository
 from app.repositories.ledger_repo import LedgerRepository, build_event_snapshot
+from app.schemas.approval import (
+    DependencyCreateRequest,
+    DependencyListResponse,
+    DependencyRead,
+)
 from app.schemas.event import EventListResponse, EventRead
 from app.schemas.ledger import (
     EventUpdateRequest,
@@ -53,6 +58,10 @@ async def list_events(
 async def update_event(
     event_id: UUID,
     payload: EventUpdateRequest,
+    force_approved: bool = Query(
+        default=False,
+        description="高权威/硬DDL日程写操作门禁：必须由人工审批确认后显式传 true 才放行",
+    ),
     session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> EventRead:
@@ -63,12 +72,18 @@ async def update_event(
     if event is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
 
+    # Scope Guard：高权威正式日程禁止无审批修改或取消
+    if (event.authority_level == "high" or event.is_hard_ddl) and not force_approved:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scope Guard 拦截：高权威/硬DDL正式日程禁止无人工审批修改或删除，请通过审批卡确认或显式传 force_approved=true。",
+        )
+
     raw_updates = payload.model_dump(exclude_unset=True)
     source_text = raw_updates.pop("source_text", None)
     if not raw_updates:
         raise HTTPException(status_code=400, detail="未提供任何需要更新的字段。")
 
-    # 枚举值规范化为字符串
     for k in ("status", "authority_level"):
         if k in raw_updates and raw_updates[k] is not None:
             raw_updates[k] = str(raw_updates[k].value)
@@ -84,6 +99,70 @@ async def update_event(
         actor=current_user,
     )
     return await _to_event_read(updated)
+
+
+@router.get("/{event_id}/dependencies", response_model=DependencyListResponse)
+async def get_event_dependencies(
+    event_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> DependencyListResponse:
+    repo = EventRepository(session)
+    event = await repo.get_by_id(event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="未找到指定日程事件。")
+
+    pairs = await repo.list_dependencies(event_id)
+    deps = [
+        DependencyRead(
+            id=dep.id,
+            event_id=dep.event_id,
+            depends_on_event_id=dep.depends_on_event_id,
+            upstream_title=up.title,
+            upstream_status=up.status,
+        )
+        for dep, up in pairs
+    ]
+
+    downstream_blocked: list[dict[str, Any]] = []
+    if event.start_time is not None:
+        eff_end = event.end_time or (
+            event.start_time + timedelta(minutes=event.estimated_minutes)
+        )
+        downstream_blocked = await repo.find_blocked_downstream(event.id, eff_end)
+
+    return DependencyListResponse(
+        event_id=event.id,
+        dependencies=deps,
+        downstream_blocked=downstream_blocked,
+    )
+
+
+@router.post("/{event_id}/dependencies", response_model=DependencyRead)
+async def add_event_dependency(
+    event_id: UUID,
+    payload: DependencyCreateRequest,
+    session: AsyncSession = Depends(get_db),
+    _current_user: str = Depends(get_current_user),
+) -> DependencyRead:
+    repo = EventRepository(session)
+    event = await repo.get_by_id(event_id)
+    upstream = await repo.get_by_id(payload.depends_on_event_id)
+    if event is None or upstream is None:
+        raise HTTPException(status_code=404, detail="事件或前置依赖事件不存在。")
+    if event.id == upstream.id:
+        raise HTTPException(status_code=400, detail="事件不能依赖自身。")
+
+    dep = await repo.add_dependency(event.id, upstream.id)
+    if dep is None:
+        raise HTTPException(status_code=400, detail="无法创建依赖关系。")
+    return DependencyRead(
+        id=dep.id,
+        event_id=dep.event_id,
+        depends_on_event_id=dep.depends_on_event_id,
+        upstream_title=upstream.title,
+        upstream_status=upstream.status,
+    )
 
 
 @router.get("/{event_id}/ledger", response_model=LedgerHistoryResponse)
@@ -124,7 +203,6 @@ async def undo_event_version(
     session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> UndoResponse:
-    """一键回滚至指定版本（默认上一版本），并以 Append-only 方式记为新版本保留完整审计链。"""
     event_repo = EventRepository(session)
     ledger_repo = LedgerRepository(session)
 

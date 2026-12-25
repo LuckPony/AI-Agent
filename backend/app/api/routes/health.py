@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.core.config import settings
 from app.core.database import check_db_connection
+from app.core.redis_lock import check_redis_connection
 from app.core.storage import storage_service
 from app.schemas.event import HealthResponse
 
@@ -19,6 +20,13 @@ async def health_check() -> HealthResponse:
     except Exception as exc:
         db_error = str(exc)
 
+    redis_ok = False
+    redis_error: str | None = None
+    try:
+        redis_ok = await check_redis_connection()
+    except Exception as exc:
+        redis_error = str(exc)
+
     storage_ok = False
     storage_error: str | None = None
     try:
@@ -26,13 +34,16 @@ async def health_check() -> HealthResponse:
     except Exception as exc:
         storage_error = str(exc)
 
-    overall_status = "ok" if (db_ok and storage_ok) else "degraded"
+    overall_status = "ok" if (db_ok and redis_ok and storage_ok) else "degraded"
     return HealthResponse(
         status=overall_status,
-        stage="V1b-dedup-ledger-trace",
+        stage="V2a-checkpointer-guard-conflict-dag",
         database="postgresql+asyncpg+pgvector",
         db_connected=db_ok,
         db_error=db_error,
+        redis="redis-7",
+        redis_connected=redis_ok,
+        redis_error=redis_error,
         storage="minio-s3",
         storage_connected=storage_ok,
         storage_error=storage_error,
