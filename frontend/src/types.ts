@@ -26,6 +26,45 @@ export interface EventRecord {
   updated_at: string;
 }
 
+export type ApprovalDecision =
+  | "replace"
+  | "reschedule"
+  | "parallel"
+  | "approve_change"
+  | "cascade_shift"
+  | "mark_blocked"
+  | "reject";
+
+export interface ApprovalConflictItem {
+  id: string;
+  title: string;
+  start_time: string | null;
+  end_time: string | null;
+  authority_level: string;
+}
+
+export interface ApprovalDownstreamItem {
+  id: string;
+  title: string;
+  start_time: string | null;
+  suggested_start_time?: string;
+}
+
+export interface ApprovalPayload {
+  approval_type: "time_conflict" | "high_authority_guard" | "dag_cascade" | string;
+  summary: string;
+  conflicts?: ApprovalConflictItem[];
+  blocked_downstream?: ApprovalDownstreamItem[];
+  suggested_slot?: string;
+}
+
+export interface PendingApproval {
+  thread_id: string;
+  checkpoint_id: string;
+  payload: ApprovalPayload;
+  resolvedDecision?: ApprovalDecision;
+}
+
 export interface ValidationErrorRound {
   attempt: number;
   errors: string[];
@@ -94,6 +133,7 @@ export interface ChatMessage {
   imagePreviewUrl?: string;
   activeNode?: string | null;
   eventCreated?: EventRecord | null;
+  pendingApproval?: PendingApproval | null;
   metrics?: StreamMetrics | null;
   error?: string | null;
   isStreaming?: boolean;

@@ -1,8 +1,10 @@
 import { apiFetch } from "./client";
 import type {
   AgentTraceRecord,
+  ApprovalDecision,
   EventRecord,
   LedgerHistoryResponse,
+  PendingApproval,
   StreamMetrics,
   TokenResponse,
 } from "../types";
@@ -107,8 +109,38 @@ export interface StreamCallbacks {
   onNode?: (node: string) => void;
   onDelta?: (chunk: string) => void;
   onEventCreated?: (event: EventRecord) => void;
+  onApprovalRequired?: (approval: PendingApproval) => void;
   onDone?: (payload: { parse_error: string | null; metrics: StreamMetrics }) => void;
   onError?: (message: string) => void;
+}
+
+function dispatchStreamEvent(
+  eventName: string,
+  payload: Record<string, unknown>,
+  callbacks: StreamCallbacks
+): void {
+  switch (eventName) {
+    case "node":
+      callbacks.onNode?.(String(payload.node ?? ""));
+      break;
+    case "delta":
+      callbacks.onDelta?.(String(payload.content ?? ""));
+      break;
+    case "event_created":
+      callbacks.onEventCreated?.(payload.event as EventRecord);
+      break;
+    case "approval_required":
+      callbacks.onApprovalRequired?.(payload as unknown as PendingApproval);
+      break;
+    case "done":
+      callbacks.onDone?.(
+        payload as { parse_error: string | null; metrics: StreamMetrics }
+      );
+      break;
+    case "error":
+      callbacks.onError?.(String(payload.message ?? "后端处理异常"));
+      break;
+  }
 }
 
 export async function streamChat(
@@ -132,27 +164,35 @@ export async function streamChat(
     throw new Error(errText || `HTTP ${response.status}`);
   }
 
-  await consumeSseStream(response, (eventName, payload) => {
-    switch (eventName) {
-      case "node":
-        callbacks.onNode?.(String(payload.node ?? ""));
-        break;
-      case "delta":
-        callbacks.onDelta?.(String(payload.content ?? ""));
-        break;
-      case "event_created":
-        callbacks.onEventCreated?.(payload.event as EventRecord);
-        break;
-      case "done":
-        callbacks.onDone?.(
-          payload as { parse_error: string | null; metrics: StreamMetrics }
-        );
-        break;
-      case "error":
-        callbacks.onError?.(String(payload.message ?? "后端处理异常"));
-        break;
-    }
+  await consumeSseStream(response, (eventName, payload) =>
+    dispatchStreamEvent(eventName, payload, callbacks)
+  );
+}
+
+export async function resumeApprovalStream(
+  threadId: string,
+  checkpointId: string,
+  decision: ApprovalDecision,
+  callbacks: StreamCallbacks
+): Promise<void> {
+  const response = await apiFetch("/api/chat/approvals/resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      thread_id: threadId,
+      checkpoint_id: checkpointId,
+      decision,
+    }),
   });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
+    throw new Error(err.detail ?? `HTTP ${response.status}`);
+  }
+
+  await consumeSseStream(response, (eventName, payload) =>
+    dispatchStreamEvent(eventName, payload, callbacks)
+  );
 }
 
 export async function subscribeNotifications(

@@ -58,3 +58,5 @@ eval-v1a:
 	cd backend && uv run python eval/run_v1a_eval.py
 eval-v1b:
 	cd backend && uv run python eval/run_v1b_eval.py
+eval-v2a:
+	cd backend && uv run python eval/run_v2a_eval.py

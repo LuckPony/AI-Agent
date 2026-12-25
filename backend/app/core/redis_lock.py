@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from redis.asyncio import Redis
 
@@ -92,7 +92,7 @@ class DistributedApprovalGuard:
             yield
         finally:
             try:
-                await self.client.eval(_RELEASE_LUA, 1, lock_key, token)  # type: ignore[misc]
+                await self.client.eval(_RELEASE_LUA, 1, lock_key, token)
             except Exception as exc:
                 logger.warning("redis_lock_release_failed", lock_key=lock_key, error=str(exc))
 

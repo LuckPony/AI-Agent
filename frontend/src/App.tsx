@@ -21,19 +21,25 @@ import {
   fetchEventLedger,
   fetchEvents,
   fetchTraces,
+  resumeApprovalStream,
   streamChat,
   subscribeNotifications,
   undoEventVersion,
 } from "./api/chat";
+import { ApprovalCard } from "./components/ApprovalCard";
 import { DebugDrawer } from "./components/DebugDrawer";
 import { LoginView } from "./components/LoginView";
 import { useAppStore } from "./store/useAppStore";
-import type { LedgerHistoryResponse } from "./types";
+import type { ApprovalDecision, LedgerHistoryResponse, PendingApproval } from "./types";
 
 const NODE_LABELS: Record<string, string> = {
   dedup_node: "SHA-256 入口幂等防重检查...",
+  route_node: "前置噪音剪枝与意图分流...",
+  query_node: "直查 PostgreSQL 日程...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
+  guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG 检测...",
+  approval_node: "等待人工审批恢复...",
   persist_node: "写入事件主表与承诺账本...",
   reply_node: "生成回复与记录 Trace...",
 };
@@ -80,6 +86,7 @@ export default function App() {
 
   const [activeLedger, setActiveLedger] = useState<LedgerHistoryResponse | null>(null);
   const [ledgerBusy, setLedgerBusy] = useState(false);
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -154,6 +161,75 @@ export default function App() {
     }
   };
 
+  const handleApprovalDecision = async (
+    msgId: string,
+    approval: PendingApproval,
+    decision: ApprovalDecision
+  ) => {
+    if (approvalBusyId) return;
+    setApprovalBusyId(msgId);
+
+    const followUpId = crypto.randomUUID();
+    addMessage({
+      id: followUpId,
+      role: "assistant",
+      content: "",
+      activeNode: "persist_node",
+      isStreaming: true,
+    });
+
+    try {
+      await resumeApprovalStream(approval.thread_id, approval.checkpoint_id, decision, {
+        onNode: (node) => {
+          updateMessage(followUpId, (m) => ({ ...m, activeNode: node }));
+        },
+        onDelta: (chunk) => {
+          updateMessage(followUpId, (m) => ({ ...m, content: m.content + chunk }));
+        },
+        onEventCreated: (event) => {
+          updateMessage(followUpId, (m) => ({ ...m, eventCreated: event }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+        },
+        onDone: ({ metrics }) => {
+          updateMessage(msgId, (m) => ({
+            ...m,
+            pendingApproval: m.pendingApproval
+              ? { ...m.pendingApproval, resolvedDecision: decision }
+              : null,
+          }));
+          updateMessage(followUpId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            metrics,
+          }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+          queryClient.invalidateQueries({ queryKey: ["traces"] });
+        },
+        onError: (errMsg) => {
+          updateMessage(followUpId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            error: errMsg,
+            content: `审批恢复失败：${errMsg}`,
+          }));
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "审批提交失败";
+      updateMessage(followUpId, (m) => ({
+        ...m,
+        activeNode: null,
+        isStreaming: false,
+        error: msg,
+        content: `审批被拦截：${msg}`,
+      }));
+    } finally {
+      setApprovalBusyId(null);
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = inputText.trim();
@@ -199,6 +275,15 @@ export default function App() {
           updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
           queryClient.invalidateQueries({ queryKey: ["events"] });
         },
+        onApprovalRequired: (approval) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            content: m.content || "流程已安全挂起（PostgreSQL Checkpointer），请确认下方审批卡：",
+            pendingApproval: approval,
+          }));
+        },
         onDone: ({ metrics }) => {
           updateMessage(assistantMsgId, (m) => ({
             ...m,
@@ -234,7 +319,6 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
-      {/* 顶部栏 */}
       <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-slate-900 to-blue-600 text-white shadow-sm">
@@ -243,7 +327,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V1b · 防重 + 账本 + Trace</span>
+              <span>V2a · 持久挂起 + 门禁 + 冲突审批/DAG</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -268,7 +352,6 @@ export default function App() {
               refetchTraces();
             }}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-slate-800"
-            title="打开全链路调试抽屉"
           >
             <Activity className="h-3.5 w-3.5 text-sky-400" />
             调试
@@ -295,7 +378,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* 对话流 */}
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-5">
         {messages.map((msg) => {
           const authBadge = msg.eventCreated
@@ -331,6 +413,17 @@ export default function App() {
                 )}
 
                 <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+
+                {/* V2a 交互式审批卡片 */}
+                {msg.pendingApproval && (
+                  <ApprovalCard
+                    approval={msg.pendingApproval}
+                    busy={approvalBusyId === msg.id}
+                    onDecide={(decision) =>
+                      handleApprovalDecision(msg.id, msg.pendingApproval!, decision)
+                    }
+                  />
+                )}
 
                 {msg.eventCreated && (
                   <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
@@ -404,7 +497,6 @@ export default function App() {
         <div ref={bottomRef} />
       </main>
 
-      {/* 底部输入栏 */}
       <footer className="border-t border-slate-200/80 bg-white px-3 py-3">
         <form
           onSubmit={handleSend}
@@ -454,7 +546,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法、修改已有日程，或上传通知截图..."
+              placeholder="输入日程想法、查询明天安排，或上传通知截图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
@@ -473,7 +565,6 @@ export default function App() {
         </form>
       </footer>
 
-      {/* 承诺账本事件抽屉 */}
       {showEventsDrawer && (
         <div className="fixed inset-0 z-20 flex justify-end bg-slate-900/30 backdrop-blur-[1px]">
           <div className="flex h-full w-full max-w-sm flex-col bg-white shadow-xl">
@@ -502,13 +593,30 @@ export default function App() {
                   const badge =
                     AUTHORITY_BADGE[ev.authority_level] ?? AUTHORITY_BADGE.medium;
                   const isLedgerOpen = activeLedger?.event_id === ev.id;
+                  const isBlocked = ev.status === "blocked";
+                  const isCancelled = ev.status === "cancelled";
                   return (
                     <div
                       key={ev.id}
-                      className="rounded-xl border border-slate-200 p-3 text-xs"
+                      className={`rounded-xl border p-3 text-xs ${
+                        isBlocked
+                          ? "border-rose-300 bg-rose-50/70"
+                          : isCancelled
+                          ? "border-slate-200 bg-slate-50 opacity-60"
+                          : "border-slate-200"
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
+                        <span
+                          className={`font-semibold ${
+                            isBlocked
+                              ? "text-rose-800"
+                              : isCancelled
+                              ? "text-slate-500 line-through"
+                              : "text-slate-900"
+                          }`}
+                        >
+                          {isBlocked ? "● [阻塞] " : ""}
                           {ev.title}
                         </span>
                         <span
@@ -596,7 +704,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 全链路调试抽屉 */}
       <DebugDrawer
         open={showDebugDrawer}
         traces={traces}
