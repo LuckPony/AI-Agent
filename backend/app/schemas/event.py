@@ -11,15 +11,22 @@ class EventRead(BaseModel):
 
     id: UUID
     title: str
-    start_time: str | None = None
-    end_time: str | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
     location: str | None = None
     source_type: str
     source_text: str | None = None
     image_object_key: str | None = None
     image_url: str | None = None
     notes: str | None = None
+    status: str
+    authority_level: str
+    is_hard_ddl: bool
+    estimated_minutes: int
+    actual_minutes: int | None = None
+    version: int
     created_at: datetime
+    updated_at: datetime
 
 
 class EventListResponse(BaseModel):

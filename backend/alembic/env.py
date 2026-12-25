@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.database import Base
 
 # 必须显式导入所有 ORM 模型，确保 Base.metadata 完整收录以供 autogenerate 扫描
-from app.models import Event  # noqa: F401
+from app.models import Event, EventDependency  # noqa: F401
 
 config = context.config
 
@@ -45,7 +45,6 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    # 直接使用 settings.database_url，规避 configparser 对密码中 % 符号的插值问题
     connectable = create_async_engine(
         settings.database_url,
         poolclass=pool.NullPool,

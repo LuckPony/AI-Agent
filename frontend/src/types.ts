@@ -16,13 +16,22 @@ export interface EventRecord {
   image_object_key: string | null;
   image_url: string | null;
   notes: string | null;
+  status: string;
+  authority_level: "low" | "medium" | "high" | string;
+  is_hard_ddl: boolean;
+  estimated_minutes: number;
+  actual_minutes: number | null;
+  version: number;
   created_at: string;
+  updated_at: string;
 }
 
 export interface StreamMetrics {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  retry_count?: number;
+  validation_errors?: string[];
   executed_nodes: string[];
 }
 

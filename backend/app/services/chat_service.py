@@ -6,10 +6,11 @@ import json
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from app.core.calendar_anchor import get_now
 from app.core.logging import get_logger
 from app.core.storage import storage_service
-from app.graph.baseline_graph import baseline_graph
-from app.graph.state import BaselineState
+from app.graph.agent_graph import MAX_SELF_CORRECTION_RETRIES, agent_graph
+from app.graph.state import AgentState
 
 logger = get_logger(__name__)
 
@@ -40,11 +41,13 @@ async def stream_chat_turn(
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
         logger.info("chat_image_uploaded", object_key=image_object_key, size=len(image_bytes))
 
-    initial_state: BaselineState = {
+    initial_state: AgentState = {
         "user_text": text.strip(),
         "image_base64": image_base64,
         "image_mime": image_mime,
         "image_object_key": image_object_key,
+        "reference_now_iso": get_now().isoformat(),
+        "max_retries": MAX_SELF_CORRECTION_RETRIES,
         "executed_nodes": [],
     }
 
@@ -55,19 +58,24 @@ async def stream_chat_turn(
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
+        "retry_count": 0,
+        "validation_errors": [],
         "executed_nodes": [],
     }
 
     try:
-        async for chunk in baseline_graph.astream(initial_state, stream_mode="updates"):
+        async for chunk in agent_graph.astream(initial_state, stream_mode="updates"):
             for node_name, node_output in chunk.items():
                 yield format_sse("node", {"node": node_name})
 
                 if node_name == "parse_node":
-                    parse_error = node_output.get("parse_error")
                     metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
                     metrics["completion_tokens"] = node_output.get("completion_tokens", 0)
                     metrics["total_tokens"] = node_output.get("total_tokens", 0)
+                elif node_name == "validate_node":
+                    parse_error = node_output.get("parse_error")
+                    metrics["retry_count"] = node_output.get("retry_count", 0)
+                    metrics["validation_errors"] = node_output.get("validation_errors", [])
                 elif node_name == "persist_node":
                     saved_event = node_output.get("saved_event")
                 elif node_name == "reply_node":
@@ -93,7 +101,7 @@ async def stream_chat_turn(
         logger.info(
             "chat_turn_completed",
             saved=saved_event is not None,
-            parse_error=bool(parse_error),
+            retry_count=metrics["retry_count"],
             total_tokens=metrics["total_tokens"],
         )
         yield format_sse("done", {"parse_error": parse_error, "metrics": metrics})

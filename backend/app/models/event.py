@@ -3,7 +3,19 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -11,15 +23,14 @@ from app.core.database import Base
 
 
 class Event(Base):
-    """V0 基线事件表。
-
-    刻意说明：V0 中 start_time / end_time 暂用 Text，
-    以忠实记录无强校验基线下大模型输出的非法时间格式；
-    阶段 2（V1a）将通过 Alembic 迁移升级为强类型 TIMESTAMPTZ，并补充权威度与 depends_on。
-    """
+    """V1a 锁定版核心事件主表（已升级强类型 TIMESTAMPTZ 与权威度/工时/版本契约字段）。"""
 
     __tablename__ = "events"
-    __table_args__ = (Index("idx_events_created_at", "created_at"),)
+    __table_args__ = (
+        Index("idx_events_created_at", "created_at"),
+        Index("idx_events_start_time", "start_time"),
+        Index("idx_events_status_authority", "status", "authority_level"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -27,13 +38,90 @@ class Event(Base):
         default=uuid.uuid4,
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False)
-    start_time: Mapped[str | None] = mapped_column(Text, nullable=True)
-    end_time: Mapped[str | None] = mapped_column(Text, nullable=True)
+    start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     location: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="text")
+    source_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="text",
+        server_default=text("'text'"),
+    )
     source_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     image_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # V1a 前置锁定核心契约字段（服务 V1b 账本 / V2a 门禁 / V3a 复盘 / V4 容量分析）
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="pending",
+        server_default=text("'pending'"),
+    )
+    authority_level: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="medium",
+        server_default=text("'medium'"),
+    )
+    is_hard_ddl: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    estimated_minutes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=60,
+        server_default=text("60"),
+    )
+    actual_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class EventDependency(Base):
+    """因果依赖边表（depends_on）：event_id 依赖于 depends_on_event_id。"""
+
+    __tablename__ = "event_dependencies"
+    __table_args__ = (
+        UniqueConstraint("event_id", "depends_on_event_id", name="uq_event_dependency_pair"),
+        CheckConstraint("event_id != depends_on_event_id", name="ck_event_no_self_dependency"),
+        Index("idx_event_deps_upstream", "depends_on_event_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("events.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    depends_on_event_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("events.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

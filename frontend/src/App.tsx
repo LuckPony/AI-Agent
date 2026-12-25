@@ -8,6 +8,7 @@ import {
   LogOut,
   MapPin,
   Send,
+  ShieldAlert,
   Sparkles,
   Wifi,
   WifiOff,
@@ -18,10 +19,31 @@ import { LoginView } from "./components/LoginView";
 import { useAppStore } from "./store/useAppStore";
 
 const NODE_LABELS: Record<string, string> = {
-  parse_node: "多模态解析中...",
-  persist_node: "写入 PostgreSQL（SQLAlchemy Async）...",
+  parse_node: "锚定周历 + 多模态解析中...",
+  validate_node: "Pydantic 双层语义校验中...",
+  persist_node: "写入 PostgreSQL（强类型契约）...",
   reply_node: "生成回复中...",
 };
+
+const AUTHORITY_BADGE: Record<string, { label: string; cls: string }> = {
+  high: { label: "高权威", cls: "bg-rose-100 text-rose-700" },
+  medium: { label: "常规", cls: "bg-blue-100 text-blue-700" },
+  low: { label: "低优", cls: "bg-slate-100 text-slate-600" },
+};
+
+function formatDateTime(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
 
 export default function App() {
   const queryClient = useQueryClient();
@@ -166,7 +188,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V0 · PG + SQLAlchemy + MinIO</span>
+              <span>V1a · 强契约 + 锚定周历 + 自纠环</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -208,83 +230,102 @@ export default function App() {
 
       {/* 对话流 */}
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-5">
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`flex ${
-              msg.role === "user" ? "justify-end" : "justify-start"
-            }`}
-          >
+        {messages.map((msg) => {
+          const authBadge = msg.eventCreated
+            ? AUTHORITY_BADGE[msg.eventCreated.authority_level] ?? AUTHORITY_BADGE.medium
+            : null;
+          return (
             <div
-              className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                msg.role === "user"
-                  ? "bg-slate-900 text-white"
-                  : "border border-slate-200/80 bg-white text-slate-800"
+              key={msg.id}
+              className={`flex ${
+                msg.role === "user" ? "justify-end" : "justify-start"
               }`}
             >
-              {msg.imagePreviewUrl && (
-                <img
-                  src={msg.imagePreviewUrl}
-                  alt="上传预览"
-                  className="mb-2 max-h-52 rounded-xl object-cover"
-                />
-              )}
+              <div
+                className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                  msg.role === "user"
+                    ? "bg-slate-900 text-white"
+                    : "border border-slate-200/80 bg-white text-slate-800"
+                }`}
+              >
+                {msg.imagePreviewUrl && (
+                  <img
+                    src={msg.imagePreviewUrl}
+                    alt="上传预览"
+                    className="mb-2 max-h-52 rounded-xl object-cover"
+                  />
+                )}
 
-              {msg.activeNode && (
-                <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  {NODE_LABELS[msg.activeNode] ?? msg.activeNode}
-                </div>
-              )}
-
-              <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-
-              {msg.eventCreated && (
-                <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-blue-900">
-                      {msg.eventCreated.title}
-                    </span>
-                    <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
-                      已写入 PostgreSQL
-                    </span>
+                {msg.activeNode && (
+                  <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {NODE_LABELS[msg.activeNode] ?? msg.activeNode}
                   </div>
-                  {msg.eventCreated.start_time && (
-                    <div className="mt-1 flex items-center gap-1 text-slate-600">
-                      <Clock className="h-3 w-3" />
-                      <span>
-                        {msg.eventCreated.start_time}
-                        {msg.eventCreated.end_time
-                          ? ` ~ ${msg.eventCreated.end_time}`
-                          : ""}
-                      </span>
-                    </div>
-                  )}
-                  {msg.eventCreated.location && (
-                    <div className="mt-0.5 flex items-center gap-1 text-slate-600">
-                      <MapPin className="h-3 w-3" />
-                      <span>{msg.eventCreated.location}</span>
-                    </div>
-                  )}
-                  {msg.eventCreated.image_url && (
-                    <img
-                      src={msg.eventCreated.image_url}
-                      alt={msg.eventCreated.title}
-                      className="mt-2 max-h-36 rounded-lg object-cover"
-                    />
-                  )}
-                </div>
-              )}
+                )}
 
-              {msg.metrics && (
-                <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
-                  节点：{msg.metrics.executed_nodes.join(" → ")} · Tokens：
-                  {msg.metrics.total_tokens}
-                </div>
-              )}
+                <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+
+                {msg.eventCreated && (
+                  <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-blue-900">
+                        {msg.eventCreated.title}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {authBadge && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${authBadge.cls}`}
+                          >
+                            {authBadge.label}
+                          </span>
+                        )}
+                        {msg.eventCreated.is_hard_ddl && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            <ShieldAlert className="h-2.5 w-2.5" />
+                            硬DDL
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {msg.eventCreated.start_time && (
+                      <div className="mt-1 flex items-center gap-1 text-slate-600">
+                        <Clock className="h-3 w-3" />
+                        <span>
+                          {formatDateTime(msg.eventCreated.start_time)}
+                          {msg.eventCreated.end_time
+                            ? ` ~ ${formatDateTime(msg.eventCreated.end_time)}`
+                            : ""}
+                          {` · 预估 ${msg.eventCreated.estimated_minutes}m`}
+                        </span>
+                      </div>
+                    )}
+                    {msg.eventCreated.location && (
+                      <div className="mt-0.5 flex items-center gap-1 text-slate-600">
+                        <MapPin className="h-3 w-3" />
+                        <span>{msg.eventCreated.location}</span>
+                      </div>
+                    )}
+                    {msg.eventCreated.image_url && (
+                      <img
+                        src={msg.eventCreated.image_url}
+                        alt={msg.eventCreated.title}
+                        className="mt-2 max-h-36 rounded-lg object-cover"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {msg.metrics && (
+                  <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
+                    节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
+                    {msg.metrics.retry_count ?? 0} 轮 · Tokens：
+                    {msg.metrics.total_tokens}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         <div ref={bottomRef} />
       </main>
 
@@ -379,32 +420,45 @@ export default function App() {
                   暂无日程记录，在左侧发送一条试试吧
                 </p>
               ) : (
-                events.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="rounded-xl border border-slate-200 p-3 text-xs"
-                  >
-                    <div className="font-semibold text-slate-900">{ev.title}</div>
-                    {ev.start_time && (
-                      <div className="mt-1 text-slate-600">
-                        时间：{ev.start_time}
-                        {ev.end_time ? ` ~ ${ev.end_time}` : ""}
+                events.map((ev) => {
+                  const badge =
+                    AUTHORITY_BADGE[ev.authority_level] ?? AUTHORITY_BADGE.medium;
+                  return (
+                    <div
+                      key={ev.id}
+                      className="rounded-xl border border-slate-200 p-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          {ev.title}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}
+                        >
+                          {badge.label} · v{ev.version}
+                        </span>
                       </div>
-                    )}
-                    {ev.location && (
-                      <div className="mt-0.5 text-slate-500">
-                        地点：{ev.location}
-                      </div>
-                    )}
-                    {ev.image_url && (
-                      <img
-                        src={ev.image_url}
-                        alt={ev.title}
-                        className="mt-2 max-h-28 rounded-lg object-cover"
-                      />
-                    )}
-                  </div>
-                ))
+                      {ev.start_time && (
+                        <div className="mt-1 text-slate-600">
+                          时间：{formatDateTime(ev.start_time)}
+                          {ev.end_time ? ` ~ ${formatDateTime(ev.end_time)}` : ""}
+                        </div>
+                      )}
+                      {ev.location && (
+                        <div className="mt-0.5 text-slate-500">
+                          地点：{ev.location}
+                        </div>
+                      )}
+                      {ev.image_url && (
+                        <img
+                          src={ev.image_url}
+                          alt={ev.title}
+                          className="mt-2 max-h-28 rounded-lg object-cover"
+                        />
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>

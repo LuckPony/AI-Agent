@@ -1,3 +1,3 @@
-from app.models.event import Event
+from app.models.event import Event, EventDependency
 
-__all__ = ["Event"]
+__all__ = ["Event", "EventDependency"]
