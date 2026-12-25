@@ -18,7 +18,7 @@ def get_now(tz_name: str = "Asia/Shanghai") -> datetime:
 
 
 def build_anchored_calendar_table(now: datetime | None = None) -> str:
-    """生成带精确时区与星期几的 14 天（本周 + 下周）锚定周历表，消除模型日期心算偏差。"""
+    """生成紧凑版 14 天（本周 + 下周）锚定周历表，兼顾 100% 精度与低 Token 消耗。"""
     current = now if now is not None else get_now()
     if current.tzinfo is None:
         current = current.replace(tzinfo=get_local_tz())
@@ -26,31 +26,24 @@ def build_anchored_calendar_table(now: datetime | None = None) -> str:
     today = current.date()
     monday_this_week = today - timedelta(days=today.weekday())
 
-    shortcuts = {
-        today: "今天",
-        today + timedelta(days=1): "明天",
-        today + timedelta(days=2): "后天",
-        today + timedelta(days=3): "大后天",
-    }
+    t1 = today + timedelta(days=1)
+    t2 = today + timedelta(days=2)
+    t3 = today + timedelta(days=3)
 
     lines = [
-        f"当前精确时间：{current.isoformat(timespec='seconds')}（{WEEKDAY_ZH[today.weekday()]}）",
-        "快捷相对日期锚点：",
-        f"- 今天 = {today.isoformat()}（{WEEKDAY_ZH[today.weekday()]}）",
-        f"- 明天 = {(today + timedelta(days=1)).isoformat()}（{WEEKDAY_ZH[(today + timedelta(days=1)).weekday()]}）",
-        f"- 后天 = {(today + timedelta(days=2)).isoformat()}（{WEEKDAY_ZH[(today + timedelta(days=2)).weekday()]}）",
-        f"- 大后天 = {(today + timedelta(days=3)).isoformat()}（{WEEKDAY_ZH[(today + timedelta(days=3)).weekday()]}）",
-        "",
-        "本周与下周完整锚定日历（所有相对星期几必须严格查此表，禁止心算）：",
+        f"当前时间：{current.isoformat(timespec='seconds')}（{WEEKDAY_ZH[today.weekday()]}）",
+        f"今天 = {today.isoformat()}（{WEEKDAY_ZH[today.weekday()]}） | "
+        f"明天 = {t1.isoformat()}（{WEEKDAY_ZH[t1.weekday()]}） | "
+        f"后天 = {t2.isoformat()}（{WEEKDAY_ZH[t2.weekday()]}） | "
+        f"大后天 = {t3.isoformat()}（{WEEKDAY_ZH[t3.weekday()]}）",
     ]
 
     for week_idx, week_label in ((0, "本周"), (1, "下周")):
         row_items: list[str] = []
         for day_offset in range(7):
             d = monday_this_week + timedelta(weeks=week_idx, days=day_offset)
-            tag = f"/{shortcuts[d]}" if d in shortcuts else ""
             day_short = WEEKDAY_ZH[day_offset].removeprefix("周")
-            row_items.append(f"{week_label}{day_short}={d.isoformat()}{tag}")
-        lines.append(f"- {week_label}：{' | '.join(row_items)}")
+            row_items.append(f"{week_label}{day_short}={d.isoformat()}")
+        lines.append(f"{week_label}：{' | '.join(row_items)}")
 
     return "\n".join(lines)
