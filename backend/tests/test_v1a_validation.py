@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+from app.core.calendar_anchor import build_anchored_calendar_table
+from app.graph import agent_graph as ag_module
+from app.schemas.agent_intent import (
+    AuthorityLevel,
+    EventAction,
+    ParsedIntentPayload,
+    validate_intent_semantics,
+)
+
+CST = timezone(timedelta(hours=8))
+
+
+def test_anchored_calendar_table_cross_year() -> None:
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)  # 周四
+    table = build_anchored_calendar_table(now)
+    assert "2026-12-24（周四）" in table
+    assert "明天 = 2026-12-25（周五）" in table
+    assert "下周一=2026-12-28" in table
+    assert "下周五=2027-01-01" in table
+    assert "下周日=2027-01-03" in table
+
+
+def test_semantic_validation_blocks_past_event() -> None:
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+    # 模拟 V0 Case #22: 昨天下午3点汇报完了
+    payload = ParsedIntentPayload(
+        action=EventAction.CREATE,
+        title="和导师汇报",
+        start_time=datetime(2026, 12, 23, 15, 0, 0, tzinfo=CST),
+    )
+    errors = validate_intent_semantics(payload, now=now)
+    assert len(errors) == 1
+    assert "禁止创建早于当前时间的日程" in errors[0]
+
+
+def test_semantic_validation_blocks_invalid_time_range() -> None:
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+    payload = ParsedIntentPayload(
+        action=EventAction.CREATE,
+        title="组会",
+        start_time=datetime(2026, 12, 25, 14, 0, 0, tzinfo=CST),
+        end_time=datetime(2026, 12, 25, 13, 0, 0, tzinfo=CST),
+    )
+    errors = validate_intent_semantics(payload, now=now)
+    assert any("必须严格晚于" in e for e in errors)
+
+
+def test_semantic_validation_allows_vague_future_task_and_ignore() -> None:
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+    vague = ParsedIntentPayload(
+        action=EventAction.CREATE,
+        title="整理报销单",
+        start_time=None,
+        authority_level=AuthorityLevel.LOW,
+    )
+    assert validate_intent_semantics(vague, now=now) == []
+
+    ignored = ParsedIntentPayload(
+        action=EventAction.IGNORE,
+        reason="属于已完成的过去事件",
+    )
+    assert validate_intent_semantics(ignored, now=now) == []
+
+
+async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> None:
+    """模拟：第 1 轮非 JSON -> 第 2 轮过去时间报错 -> 第 3 轮自纠成功并入库。"""
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+    responses = iter(
+        [
+            SimpleNamespace(content="这不是合法JSON", usage_metadata={"input_tokens": 100, "output_tokens": 10}),
+            SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "action": "create",
+                        "title": "检查训练曲线",
+                        "start_time": "2026-12-24T21:00:00+08:00",
+                    },
+                    ensure_ascii=False,
+                ),
+                usage_metadata={"input_tokens": 120, "output_tokens": 30},
+            ),
+            SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "action": "ignore",
+                        "title": None,
+                        "start_time": None,
+                        "reason": "今晚9点已过，不自动建单",
+                    },
+                    ensure_ascii=False,
+                ),
+                usage_metadata={"input_tokens": 130, "output_tokens": 25},
+            ),
+        ]
+    )
+
+    async def fake_invoke(_messages):
+        return next(responses)
+
+    monkeypatch.setattr(ag_module, "_invoke_llm", fake_invoke)
+
+    result = await ag_module.agent_graph.ainvoke(
+        {
+            "user_text": "今晚9点检查GPU服务器上强化学习训练loss曲线",
+            "reference_now_iso": now.isoformat(),
+            "max_retries": 3,
+            "executed_nodes": [],
+        }
+    )
+
+    assert result["is_valid"] is True
+    assert result["retry_count"] == 2
+    assert result["saved_event"] is None
+    assert result["validated_intent"]["action"] == "ignore"
+    assert result["executed_nodes"] == [
+        "parse_node",
+        "validate_node",
+        "parse_node",
+        "validate_node",
+        "parse_node",
+        "validate_node",
+        "persist_node",
+        "reply_node",
+    ]
+
+
+async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
+    """模拟：连续 3 轮均失败，必须跳过 persist_node 且零脏数据入库。"""
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
+
+    async def always_bad(_messages):
+        return SimpleNamespace(
+            content=json.dumps({"action": "create", "title": ""}),
+            usage_metadata={"input_tokens": 80, "output_tokens": 10},
+        )
+
+    persist_called = False
+
+    class FakeRepo:
+        def __init__(self, _session):
+            pass
+
+        async def create_event(self, **_kwargs):
+            nonlocal persist_called
+            persist_called = True
+            return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(ag_module, "_invoke_llm", always_bad)
+    monkeypatch.setattr(ag_module, "EventRepository", FakeRepo)
+
+    result = await ag_module.agent_graph.ainvoke(
+        {
+            "user_text": "测试异常输入",
+            "reference_now_iso": now.isoformat(),
+            "max_retries": 3,
+            "executed_nodes": [],
+        }
+    )
+
+    assert result["is_valid"] is False
+    assert result["retry_count"] == 3
+    assert persist_called is False
+    assert "persist_node" not in result["executed_nodes"]
+    assert "未写入脏数据" in result["reply_text"]
