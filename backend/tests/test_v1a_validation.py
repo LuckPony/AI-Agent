@@ -18,7 +18,7 @@ CST = timezone(timedelta(hours=8))
 
 
 def test_anchored_calendar_table_cross_year() -> None:
-    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)  # 周四
+    now = datetime(2026, 12, 24, 22, 16, 0, tzinfo=CST)
     table = build_anchored_calendar_table(now)
     assert "2026-12-24（周四）" in table
     assert "明天 = 2026-12-25（周五）" in table
@@ -105,7 +105,8 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
     async def fake_lookup(_h: str):
         return None
 
-    async def fake_invoke(_messages):
+    async def fake_invoke(_messages, fast: bool = False):
+        _ = fast
         return next(responses)
 
     async def fake_record_trace(_state, **_kwargs):
@@ -115,13 +116,15 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
     monkeypatch.setattr(ag_module, "_invoke_llm", fake_invoke)
     monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
 
+    config = {"configurable": {"thread_id": f"v1a-recover-{uuid4().hex}"}}
     result = await ag_module.agent_graph.ainvoke(
         {
             "user_text": "今晚9点检查GPU服务器上强化学习训练loss曲线",
             "reference_now_iso": now.isoformat(),
             "max_retries": 3,
             "executed_nodes": [],
-        }
+        },
+        config=config,
     )
 
     assert result["is_valid"] is True
@@ -130,12 +133,14 @@ async def test_self_correction_loop_recovers_after_two_failures(monkeypatch) -> 
     assert result["validated_intent"]["action"] == "ignore"
     assert result["executed_nodes"] == [
         "dedup_node",
+        "route_node",
         "parse_node",
         "validate_node",
         "parse_node",
         "validate_node",
         "parse_node",
         "validate_node",
+        "guard_and_conflict_node",
         "persist_node",
         "reply_node",
     ]
@@ -147,7 +152,8 @@ async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
     async def fake_lookup(_h: str):
         return None
 
-    async def always_bad(_messages):
+    async def always_bad(_messages, fast: bool = False):
+        _ = fast
         return SimpleNamespace(
             content=json.dumps({"action": "create", "title": ""}),
             usage_metadata={"input_tokens": 80, "output_tokens": 10},
@@ -158,27 +164,25 @@ async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
 
     persist_called = False
 
-    class FakeRepo:
-        def __init__(self, _session):
-            pass
-
-        async def create_event(self, **_kwargs):
-            nonlocal persist_called
-            persist_called = True
-            return SimpleNamespace(id=uuid4())
+    async def fake_persist(_state):
+        nonlocal persist_called
+        persist_called = True
+        return (None, "ignore", [])
 
     monkeypatch.setattr(ag_module, "_lookup_content_hash", fake_lookup)
     monkeypatch.setattr(ag_module, "_invoke_llm", always_bad)
     monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
-    monkeypatch.setattr(ag_module, "EventRepository", FakeRepo)
+    monkeypatch.setattr(ag_module, "_execute_persist", fake_persist)
 
+    config = {"configurable": {"thread_id": f"v1a-exhaust-{uuid4().hex}"}}
     result = await ag_module.agent_graph.ainvoke(
         {
-            "user_text": "测试异常输入",
+            "user_text": "明天测试异常输入",
             "reference_now_iso": now.isoformat(),
             "max_retries": 3,
             "executed_nodes": [],
-        }
+        },
+        config=config,
     )
 
     assert result["is_valid"] is False

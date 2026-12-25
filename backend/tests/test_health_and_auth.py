@@ -7,20 +7,19 @@ from app.core.config import settings
 
 
 async def test_health_endpoint_ok(client: AsyncClient, monkeypatch) -> None:
-    async def fake_db_ok() -> bool:
+    async def fake_ok() -> bool:
         return True
 
-    async def fake_storage_ok() -> bool:
-        return True
-
-    monkeypatch.setattr(health_route, "check_db_connection", fake_db_ok)
-    monkeypatch.setattr(health_route.storage_service, "check_health", fake_storage_ok)
+    monkeypatch.setattr(health_route, "check_db_connection", fake_ok)
+    monkeypatch.setattr(health_route, "check_redis_connection", fake_ok)
+    monkeypatch.setattr(health_route.storage_service, "check_health", fake_ok)
 
     res = await client.get("/api/health")
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
     assert data["db_connected"] is True
+    assert data["redis_connected"] is True
     assert data["storage_connected"] is True
     assert "X-Request-ID" in res.headers
 

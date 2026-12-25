@@ -28,7 +28,6 @@ def test_content_hash_normalizes_whitespace_and_image_bytes() -> None:
 
 
 def test_ignore_action_tolerates_null_or_zero_estimated_minutes() -> None:
-    """修复 V1a Case #19/#21：ignore 动作下模型填 estimated_minutes=0 或 None 不再触发无谓自纠。"""
     p1 = ParsedIntentPayload.model_validate(
         {"action": "ignore", "estimated_minutes": 0, "reason": "闲聊"}
     )
@@ -67,7 +66,6 @@ def test_watermark_ratio() -> None:
 
 
 async def test_dedup_node_short_circuits_without_calling_llm(monkeypatch) -> None:
-    """命中 content_hash 防重时：直接短路至 reply_node，零 LLM 调用、0 Token、0 新增。"""
     existing_event = {
         "id": str(uuid4()),
         "title": "和导师开组会",
@@ -94,7 +92,8 @@ async def test_dedup_node_short_circuits_without_calling_llm(monkeypatch) -> Non
 
     llm_called = False
 
-    async def fail_if_called(_messages):
+    async def fail_if_called(_messages, fast: bool = False):
+        _ = fast
         nonlocal llm_called
         llm_called = True
         raise AssertionError("防重命中后绝不应调用 LLM")
@@ -106,12 +105,14 @@ async def test_dedup_node_short_circuits_without_calling_llm(monkeypatch) -> Non
     monkeypatch.setattr(ag_module, "_invoke_llm", fail_if_called)
     monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
 
+    config = {"configurable": {"thread_id": f"v1b-dedup-{uuid4().hex}"}}
     result = await ag_module.agent_graph.ainvoke(
         {
             "user_text": "明天上午10点和导师开组会",
             "content_hash": compute_content_hash("明天上午10点和导师开组会"),
             "executed_nodes": [],
-        }
+        },
+        config=config,
     )
 
     assert llm_called is False
@@ -123,7 +124,6 @@ async def test_dedup_node_short_circuits_without_calling_llm(monkeypatch) -> Non
 
 
 async def test_validation_error_history_preserved_after_recovery(monkeypatch) -> None:
-    """即使第 2 轮自纠成功，第 1 轮的历史报错仍必须完整保存在 validation_error_history 中。"""
     now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=CST)
     responses = iter(
         [
@@ -132,7 +132,7 @@ async def test_validation_error_history_preserved_after_recovery(monkeypatch) ->
                 usage_metadata={"input_tokens": 100, "output_tokens": 10},
             ),
             SimpleNamespace(
-                content=json.dumps({"action": "ignore", "reason": "闲聊"}, ensure_ascii=False),
+                content=json.dumps({"action": "ignore", "reason": "历史事件"}, ensure_ascii=False),
                 usage_metadata={"input_tokens": 110, "output_tokens": 15},
             ),
         ]
@@ -141,7 +141,8 @@ async def test_validation_error_history_preserved_after_recovery(monkeypatch) ->
     async def fake_lookup(_h: str):
         return None
 
-    async def fake_invoke(_messages):
+    async def fake_invoke(_messages, fast: bool = False):
+        _ = fast
         return next(responses)
 
     async def fake_record_trace(_state, **_kwargs):
@@ -151,14 +152,16 @@ async def test_validation_error_history_preserved_after_recovery(monkeypatch) ->
     monkeypatch.setattr(ag_module, "_invoke_llm", fake_invoke)
     monkeypatch.setattr(ag_module, "_record_trace", fake_record_trace)
 
+    config = {"configurable": {"thread_id": f"v1b-hist-{uuid4().hex}"}}
     result = await ag_module.agent_graph.ainvoke(
         {
-            "user_text": "哈哈今天好累",
-            "content_hash": compute_content_hash("哈哈今天好累"),
+            "user_text": "明天提交实验报告但是我先测试自纠历史",
+            "content_hash": compute_content_hash("明天提交实验报告但是我先测试自纠历史"),
             "reference_now_iso": now.isoformat(),
             "max_retries": 3,
             "executed_nodes": [],
-        }
+        },
+        config=config,
     )
 
     assert result["is_valid"] is True
