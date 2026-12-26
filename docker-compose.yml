@@ -52,6 +52,183 @@ services:
       timeout: 5s
       retries: 10
 
+  mcp-calendar:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_calendar
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:123456@postgres:5432/chief_of_staff
+      REDIS_URL: redis://redis:6379/0
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.calendar_ledger_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mcp-knowledge:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_knowledge
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:123456@postgres:5432/chief_of_staff
+      REDIS_URL: redis://redis:6379/0
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.knowledge_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8002",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-workspace:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_workspace
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      WORKSPACE_LOCAL_ROOTS: /workspace_docs
+    volumes:
+      - ./docs:/workspace_docs:ro
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.workspace_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8003",
+      ]
+
+  mcp-device:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_device
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.device_probe_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8004",
+      ]
+
+  backend:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_backend
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:123456@postgres:5432/chief_of_staff
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_ENDPOINT: 127.0.0.1:9000
+      MCP_CALENDAR_URL: http://mcp-calendar:8001/mcp
+      MCP_KNOWLEDGE_URL: http://mcp-knowledge:8002/mcp
+      MCP_WORKSPACE_URL: http://mcp-workspace:8003/mcp
+      MCP_DEVICE_URL: http://mcp-device:8004/mcp
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080
+    command:
+      [
+        "sh",
+        "-c",
+        "uv run alembic upgrade head && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 2",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mcp-calendar:
+        condition: service_started
+      mcp-knowledge:
+        condition: service_started
+      mcp-workspace:
+        condition: service_started
+      mcp-device:
+        condition: service_started
+
+  worker:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_worker
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:123456@postgres:5432/chief_of_staff
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+    command: ["uv", "run", "arq", "app.workers.arq_worker.WorkerSettings"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: chief_of_staff_frontend
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_started
+
 volumes:
   postgres_data:
   redis_data:
