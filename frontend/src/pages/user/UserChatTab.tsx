@@ -4,20 +4,22 @@ import {
   CalendarCheck,
   Clock,
   ImagePlus,
+  Keyboard,
   Loader2,
   Mic,
   Send,
   Sparkles,
-  Square,
+  Trash2,
   Volume2,
   X,
 } from "lucide-react";
+import { AnalyticsReportCard } from "../../components/AnalyticsReportCard";
 import { BriefingCard } from "../../components/BriefingCard";
 import { DeviceProbeCard } from "../../components/DeviceProbeCard";
 import { DraftCopyBox } from "../../components/DraftCopyBox";
 import { KnowledgeRecallCard } from "../../components/KnowledgeRecallCard";
+import { RichText } from "../../components/RichText";
 import { RolloverCard } from "../../components/RolloverCard";
-import { AnalyticsReportCard } from "../../components/AnalyticsReportCard";
 import type {
   ApprovalDecision,
   CapacityTradeoffProposal,
@@ -59,6 +61,7 @@ interface UserChatTabProps {
   messages: ChatMessage[];
   isSending: boolean;
   isRecording: boolean;
+  recordingSeconds: number;
   playingVoiceId: string | null;
   notifConnected: boolean;
   approvalBusyId: string | null;
@@ -67,7 +70,8 @@ interface UserChatTabProps {
   planABusyDate: string | null;
   launchingSunlogin: boolean;
   onSendText: (text: string, image: File | null, previewUrl: string | null) => void;
-  onToggleVoice: () => void;
+  onStartVoiceRecord: () => void;
+  onStopVoiceRecord: (cancelled: boolean) => void;
   onPlayVoice: (msgId: string, audioUrl?: string) => void;
   onOpenRollover: () => void;
   onApprovalDecision: (msgId: string, approval: PendingApproval, decision: ApprovalDecision) => void;
@@ -82,6 +86,7 @@ export function UserChatTab({
   messages,
   isSending,
   isRecording,
+  recordingSeconds,
   playingVoiceId,
   notifConnected,
   approvalBusyId,
@@ -90,7 +95,8 @@ export function UserChatTab({
   planABusyDate,
   launchingSunlogin,
   onSendText,
-  onToggleVoice,
+  onStartVoiceRecord,
+  onStopVoiceRecord,
   onPlayVoice,
   onOpenRollover,
   onApprovalDecision,
@@ -101,10 +107,17 @@ export function UserChatTab({
   onSwitchToWeekly,
 }: UserChatTabProps) {
   const [inputText, setInputText] = useState("");
+  const [voiceInputMode, setVoiceInputMode] = useState(false);
+  const [isHoldingVoice, setIsHoldingVoice] = useState(false);
+  const [isCancellingVoice, setIsCancellingVoice] = useState(false);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const pointerStartYRef = useRef<number>(0);
+  const cancellingRef = useRef<boolean>(false);
+  const holdingRef = useRef<boolean>(false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -121,8 +134,53 @@ export function UserChatTab({
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const handleVoicePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (isSending) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
+    pointerStartYRef.current = e.clientY;
+    cancellingRef.current = false;
+    holdingRef.current = true;
+    setIsHoldingVoice(true);
+    setIsCancellingVoice(false);
+    onStartVoiceRecord();
+  };
+
+  const handleVoicePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!holdingRef.current) return;
+    const deltaUp = pointerStartYRef.current - e.clientY;
+    const shouldCancel = deltaUp > 60;
+    if (shouldCancel !== cancellingRef.current) {
+      cancellingRef.current = shouldCancel;
+      setIsCancellingVoice(shouldCancel);
+    }
+  };
+
+  const finishVoiceHold = (e: React.PointerEvent<HTMLButtonElement>, forceCancel = false) => {
+    if (!holdingRef.current) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    const cancelled = forceCancel || cancellingRef.current;
+    holdingRef.current = false;
+    cancellingRef.current = false;
+    setIsHoldingVoice(false);
+    setIsCancellingVoice(false);
+    onStopVoiceRecord(cancelled);
+  };
+
+  const showOverlay = isHoldingVoice || isRecording;
+
   return (
-    <div className="flex h-full flex-col bg-[#F7F8FA]">
+    <div className="relative flex h-full flex-col bg-[#F7F8FA]">
       {/* 极简顶栏 */}
       <header className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB]/80 bg-white/95 px-5 py-3.5 backdrop-blur-md">
         <div className="flex items-center gap-2">
@@ -207,7 +265,7 @@ export function UserChatTab({
               </div>
 
               <div className="min-w-0 max-w-[86%] flex-1 space-y-2.5">
-                <div className="rounded-[18px] border border-[#E5E7EB] bg-white px-4 py-3.5 text-sm leading-relaxed text-[#111827] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
+                <div className="rounded-[18px] border border-[#E5E7EB] bg-white px-4 py-3.5 text-sm text-[#111827] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
                   {msg.activeNode && (
                     <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#2563EB]">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -215,9 +273,7 @@ export function UserChatTab({
                     </div>
                   )}
 
-                  {msg.content && (
-                    <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-                  )}
+                  {msg.content && <RichText text={msg.content} />}
 
                   {/* 极简 A/B 容量减负决策卡 */}
                   {approval && approval.payload.approval_type === "capacity_overload" && capacity && (
@@ -276,7 +332,7 @@ export function UserChatTab({
                     </div>
                   )}
 
-                  {/* 其他审批卡（冲突 / 高权威 / DAG 级联） */}
+                  {/* 其他审批卡（冲突 / 重要日程保护 / 后续任务联动） */}
                   {approval && approval.payload.approval_type !== "capacity_overload" && (
                     <div className="mt-3 space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
                       <p className="text-slate-700">{approval.payload.summary}</p>
@@ -370,7 +426,7 @@ export function UserChatTab({
                     <KnowledgeRecallCard items={msg.recalledKnowledge} />
                   )}
 
-                  {msg.briefingCard && <BriefingCard briefing={msg.briefingCard} />}
+                  {msg.briefingCard && <BriefingCard briefing={msg.briefingCard} friendlyMode />}
 
                   {msg.deviceProbe && (
                     <DeviceProbeCard
@@ -444,7 +500,36 @@ export function UserChatTab({
         <div ref={bottomRef} />
       </main>
 
-      {/* 快捷提示芯片 + 极简输入栏 */}
+      {/* 微信式居中录音悬浮提示层 */}
+      {showOverlay && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center">
+          <div
+            className={`flex w-48 flex-col items-center rounded-3xl px-5 py-6 text-white shadow-2xl backdrop-blur-md transition-colors ${
+              isCancellingVoice ? "bg-[#F43F5E]/92" : "bg-slate-900/85"
+            }`}
+          >
+            {isCancellingVoice ? (
+              <Trash2 className="h-10 w-10 text-white" />
+            ) : (
+              <div className="flex h-10 items-end gap-1.5">
+                <span className="h-4 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                <span className="h-8 w-1.5 animate-pulse rounded-full bg-emerald-300" />
+                <span className="h-6 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                <span className="h-9 w-1.5 animate-pulse rounded-full bg-emerald-300" />
+                <span className="h-5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              </div>
+            )}
+            <div className="mt-3 font-mono text-sm font-semibold">
+              {String(recordingSeconds).padStart(2, "0")}&Prime;
+            </div>
+            <div className="mt-1.5 text-center text-xs font-medium text-white/95">
+              {isCancellingVoice ? "松开手指，取消发送" : "正在录音 · 上滑取消"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 快捷提示芯片 + 极简输入栏（支持文字 / 按住说话切换） */}
       <div className="shrink-0 bg-[#F7F8FA] px-4 pb-3 pt-1">
         <div className="mb-2.5 flex items-center gap-2 overflow-x-auto">
           {QUICK_CHIPS.map((chip) => (
@@ -493,43 +578,72 @@ export function UserChatTab({
               setImagePreview(URL.createObjectURL(f));
             }}
           />
-          <button
-            type="button"
-            onClick={onToggleVoice}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
-              isRecording
-                ? "animate-pulse bg-[#F43F5E] text-white"
-                : "text-[#6B7280] hover:bg-slate-100"
-            }`}
-            title={isRecording ? "点击结束录音并发送" : "语音输入"}
-          >
-            {isRecording ? <Square className="h-4 w-4" /> : <Mic className="h-4.5 w-4.5" />}
-          </button>
 
+          {/* 切换文字输入 / 按住说话模式 */}
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => setVoiceInputMode((v) => !v)}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] transition hover:bg-slate-100"
-            title="发送截图"
+            title={voiceInputMode ? "切换键盘输入" : "切换语音说话"}
           >
-            <ImagePlus className="h-4.5 w-4.5" />
+            {voiceInputMode ? <Keyboard className="h-4.5 w-4.5" /> : <Mic className="h-4.5 w-4.5" />}
           </button>
 
-          <input
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder="说说你的安排或想法..."
-            className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] placeholder-[#9CA3AF] outline-none"
-          />
+          {voiceInputMode ? (
+            <button
+              type="button"
+              disabled={isSending}
+              onPointerDown={handleVoicePointerDown}
+              onPointerMove={handleVoicePointerMove}
+              onPointerUp={(e) => finishVoiceHold(e, false)}
+              onPointerCancel={(e) => finishVoiceHold(e, true)}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`h-9 flex-1 touch-none select-none rounded-full text-sm font-medium transition ${
+                isHoldingVoice
+                  ? isCancellingVoice
+                    ? "bg-rose-50 text-[#F43F5E]"
+                    : "bg-blue-50 text-[#2563EB]"
+                  : "bg-[#F3F4F6] text-[#111827] hover:bg-slate-200/80"
+              }`}
+            >
+              {isHoldingVoice
+                ? isCancellingVoice
+                  ? "松开 取消"
+                  : "松开 发送"
+                : "按住 说话"}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] transition hover:bg-slate-100"
+                title="发送截图"
+              >
+                <ImagePlus className="h-4.5 w-4.5" />
+              </button>
 
-          <button
-            type="submit"
-            disabled={isSending || (!inputText.trim() && !selectedImage)}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
-          >
-            {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          </button>
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder="说说你的安排或想法..."
+                className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] placeholder-[#9CA3AF] outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={isSending || (!inputText.trim() && !selectedImage)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
+              >
+                {isSending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+              </button>
+            </>
+          )}
         </form>
       </div>
     </div>

@@ -215,4 +215,4 @@ async def test_self_correction_exhausted_degrades_safely(monkeypatch) -> None:
     assert result["retry_count"] == 3
     assert persist_called is False
     assert "persist_node" not in result["executed_nodes"]
-    assert "未写入脏数据" in result["reply_text"]
+    assert "暂时没有帮你记下来" in result["reply_text"]

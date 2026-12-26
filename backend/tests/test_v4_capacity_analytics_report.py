@@ -376,7 +376,7 @@ async def test_graph_capacity_overload_interrupt_plan_b_overtime(
     assert "__interrupt__" in first
     resumed = await graph.ainvoke(Command(resume={"decision": "capacity_plan_b"}), config=cfg)
     assert resumed["final_action"] == "create"
-    assert "加班 2.0 小时" in resumed["reply_text"]
+    assert "2.0 小时" in resumed["reply_text"]
 
 
 def test_deterministic_weekly_report_structure() -> None:

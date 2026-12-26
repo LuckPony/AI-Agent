@@ -6,6 +6,7 @@ import {
   applyRolloverAction,
   createEventReflection,
   fetchEvents,
+  fetchMonthlyCalendar,
   fetchTodayRollover,
   fetchUserProfile,
   fetchWeeklyAnalytics,
@@ -53,7 +54,12 @@ export function UserAppShell() {
   const clearAuth = useAppStore((s) => s.clearAuth);
 
   const [activeTab, setActiveTab] = useState<UserTabKey>("chat");
+  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
+  const [monthCursor, setMonthCursor] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  });
   const [analyticsWeekOffset, setAnalyticsWeekOffset] = useState(0);
   const [weeklyReport, setWeeklyReport] = useState<WeeklyReportResponse | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -61,6 +67,7 @@ export function UserAppShell() {
 
   const [isSending, setIsSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
   const [rolloverBusyId, setRolloverBusyId] = useState<string | null>(null);
@@ -73,6 +80,9 @@ export function UserAppShell() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartRef = useRef<number>(0);
+  const cancelVoiceRef = useRef<boolean>(false);
+  const wantRecordRef = useRef<boolean>(false);
+  const recordTimerRef = useRef<number | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const voiceJobToMsgRef = useRef<Map<string, string>>(new Map());
   const pendingVoiceResultsRef = useRef<
@@ -97,11 +107,49 @@ export function UserAppShell() {
     enabled: Boolean(token),
   });
 
+  const { data: monthlyCalendar = null, isFetching: monthlyLoading } = useQuery({
+    queryKey: ["monthly-calendar", monthCursor.year, monthCursor.month],
+    queryFn: () => fetchMonthlyCalendar(monthCursor.year, monthCursor.month),
+    enabled: Boolean(token) && activeTab === "weekly",
+  });
+
   const { data: analytics = null } = useQuery({
     queryKey: ["weekly-analytics", analyticsWeekOffset],
     queryFn: () => fetchWeeklyAnalytics(analyticsWeekOffset),
     enabled: Boolean(token) && activeTab === "analytics",
   });
+
+  // 处理 GitHub OAuth 授权回跳参数
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab");
+    const githubParam = params.get("github");
+    const loginParam = params.get("login");
+
+    if (tabParam === "profile") {
+      setActiveTab("profile");
+    }
+    if (githubParam) {
+      if (githubParam === "connected") {
+        setOauthNotice(
+          loginParam ? `GitHub 授权成功，已连接 @${loginParam}` : "GitHub 授权成功！"
+        );
+        void refetchProfile();
+      } else if (githubParam === "cancelled") {
+        setOauthNotice("你已取消 GitHub 授权。");
+      } else {
+        setOauthNotice("GitHub 授权未完成，请稍后重试或检查 OAuth 配置。");
+      }
+      window.history.replaceState({}, "", "/");
+    }
+  }, [refetchProfile]);
+
+  const invalidateScheduleQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ["events"] });
+    queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+    queryClient.invalidateQueries({ queryKey: ["monthly-calendar"] });
+    queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+  };
 
   const dispatchAssistantTurn = async (textToSend: string, imageFile: File | null) => {
     const assistantMsgId = crypto.randomUUID();
@@ -121,9 +169,7 @@ export function UserAppShell() {
           updateMessage(assistantMsgId, (m) => ({ ...m, content: m.content + chunk })),
         onEventCreated: (event) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
-          queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-          queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+          invalidateScheduleQueries();
         },
         onWeeklyPlan: (plan) =>
           updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan })),
@@ -144,7 +190,7 @@ export function UserAppShell() {
             ...m,
             activeNode: null,
             isStreaming: false,
-            content: m.content || "为你整理了两个方案，请确认：",
+            content: m.content || "为你整理了以下处理方案，请确认：",
             pendingApproval: approval,
           })),
         onDone: ({ metrics }) => {
@@ -161,17 +207,17 @@ export function UserAppShell() {
             activeNode: null,
             isStreaming: false,
             error: errMsg,
-            content: m.content || `处理失败：${errMsg}`,
+            content: m.content || errMsg,
           })),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "网络请求失败";
+      const msg = err instanceof Error ? err.message : "网络连接暂时异常，请稍后重试。";
       updateMessage(assistantMsgId, (m) => ({
         ...m,
         activeNode: null,
         isStreaming: false,
         error: msg,
-        content: `请求失败：${msg}`,
+        content: msg,
       }));
     } finally {
       setIsSending(false);
@@ -242,6 +288,7 @@ export function UserAppShell() {
       }
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["monthly-calendar"] });
     });
     return () => controller.abort();
   }, [token, setNotifConnected, addMessage, queryClient]);
@@ -277,31 +324,56 @@ export function UserAppShell() {
     void audio.play().catch(() => setPlayingVoiceId(null));
   };
 
-  const handleToggleVoice = async () => {
-    if (isRecording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      return;
+  const clearRecordTimer = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
     }
+  };
+
+  const handleStartVoiceRecord = async () => {
+    if (isRecording) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       alert("当前浏览器不支持录音，请使用新版 Chrome / Edge / Safari。");
       return;
     }
+    wantRecordRef.current = true;
+    cancelVoiceRef.current = false;
+    setRecordingSeconds(0);
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!wantRecordRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
       const recorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
       recordStartRef.current = Date.now();
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
+
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        clearRecordTimer();
+        setIsRecording(false);
+        setRecordingSeconds(0);
+
+        const elapsedMs = Date.now() - recordStartRef.current;
+        if (cancelVoiceRef.current || elapsedMs < 500) {
+          audioChunksRef.current = [];
+          return;
+        }
+
         const audioBlob = new Blob(audioChunksRef.current, {
           type: recorder.mimeType || "audio/webm",
         });
         if (audioBlob.size === 0) return;
-        const durationSeconds = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+
+        const durationSeconds = Math.max(1, Math.round(elapsedMs / 1000));
         const audioUrl = URL.createObjectURL(audioBlob);
         const voiceMsgId = crypto.randomUUID();
         addMessage({
@@ -316,22 +388,51 @@ export function UserAppShell() {
           const early = pendingVoiceResultsRef.current.get(job.id);
           if (early) {
             pendingVoiceResultsRef.current.delete(job.id);
-            applyVoiceTranscriptRef.current(job.id, early.status, early.transcript, early.errorMessage);
+            applyVoiceTranscriptRef.current(
+              job.id,
+              early.status,
+              early.transcript,
+              early.errorMessage
+            );
           }
         } catch (err) {
           updateMessage(voiceMsgId, (m) => ({
             ...m,
             voiceNote: m.voiceNote
-              ? { ...m.voiceNote, status: "failed", error: err instanceof Error ? err.message : "上传失败" }
+              ? {
+                  ...m.voiceNote,
+                  status: "failed",
+                  error: err instanceof Error ? err.message : "语音发送失败",
+                }
               : null,
           }));
         }
       };
+
       mediaRecorderRef.current = recorder;
       recorder.start();
       setIsRecording(true);
+      clearRecordTimer();
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds(Math.floor((Date.now() - recordStartRef.current) / 1000));
+      }, 300);
     } catch {
+      wantRecordRef.current = false;
+      setIsRecording(false);
       alert("无法访问麦克风，请检查浏览器权限。");
+    }
+  };
+
+  const handleStopVoiceRecord = (cancelled: boolean) => {
+    wantRecordRef.current = false;
+    cancelVoiceRef.current = cancelled;
+    clearRecordTimer();
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    } else {
+      setIsRecording(false);
+      setRecordingSeconds(0);
     }
   };
 
@@ -372,16 +473,14 @@ export function UserAppShell() {
             isStreaming: false,
             metrics,
           }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
-          queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-          queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+          invalidateScheduleQueries();
         },
         onError: (errMsg) =>
           updateMessage(followUpId, (m) => ({
             ...m,
             activeNode: null,
             isStreaming: false,
-            content: `处理失败：${errMsg}`,
+            content: errMsg,
           })),
       });
     } catch (err) {
@@ -389,7 +488,7 @@ export function UserAppShell() {
         ...m,
         activeNode: null,
         isStreaming: false,
-        content: err instanceof Error ? err.message : "审批提交失败",
+        content: err instanceof Error ? err.message : "操作未能完成，请稍后重试",
       }));
     } finally {
       setApprovalBusyId(null);
@@ -434,8 +533,7 @@ export function UserAppShell() {
           },
         };
       });
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+      invalidateScheduleQueries();
     } finally {
       setRolloverBusyId(null);
     }
@@ -443,36 +541,50 @@ export function UserAppShell() {
 
   const handleCompleteEvent = async (eventId: string) => {
     await applyRolloverAction(eventId, "complete");
-    queryClient.invalidateQueries({ queryKey: ["events"] });
-    queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-    queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+    invalidateScheduleQueries();
   };
 
   const handleOpenBriefing = async (ev: EventRecord) => {
     setActiveTab("chat");
-    const briefing = await triggerEventBriefing(ev.id, false);
-    addMessage({
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: `为你准备好了「${ev.title}」的会前简报：`,
-      briefingCard: briefing,
-    });
+    try {
+      const briefing = await triggerEventBriefing(ev.id, false);
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `为你准备好了「${ev.title}」的会前提醒：`,
+        briefingCard: briefing,
+      });
+    } catch (err) {
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: err instanceof Error ? err.message : "暂时无法生成会前提醒，请稍后再试。",
+      });
+    }
   };
 
   const handleDraftForEvent = async (ev: EventRecord) => {
     setActiveTab("chat");
-    const draft = await requestCommunicationDraft({
-      event_id: ev.id,
-      audience: ev.authority_level === "high" ? "导师" : "同事/伙伴",
-      scenario: "因日程临时冲突，希望协商微调时间",
-      proposed_time: ev.start_time,
-    });
-    addMessage({
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: `为你起草了「${ev.title}」的沟通文案（请核对后手动发送）：`,
-      communicationDraft: draft,
-    });
+    try {
+      const draft = await requestCommunicationDraft({
+        event_id: ev.id,
+        audience: ev.authority_level === "high" ? "导师" : "同事/伙伴",
+        scenario: "因日程临时冲突，希望协商微调时间",
+        proposed_time: ev.start_time,
+      });
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `为你起草了「${ev.title}」的沟通文案（请核对后手动发送）：`,
+        communicationDraft: draft,
+      });
+    } catch (err) {
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: err instanceof Error ? err.message : "暂时无法生成沟通文案，请稍后再试。",
+      });
+    }
   };
 
   const handleSubmitReflection = async (payload: {
@@ -487,13 +599,13 @@ export function UserAppShell() {
       await createEventReflection(reflectTarget.id, payload);
       const title = reflectTarget.title;
       setReflectTarget(null);
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+      invalidateScheduleQueries();
       addMessage({
         id: crypto.randomUUID(),
         role: "assistant",
-        content: `已保存「${title}」的复盘与实际耗时（${payload.actual_minutes ?? "未填"}m），后续排期会自动参考。`,
+        content: `已保存「${title}」的复盘记录${
+          payload.actual_minutes ? `（实际耗时 ${payload.actual_minutes} 分钟）` : ""
+        }，后续排期会自动参考。`,
       });
       setActiveTab("chat");
     } finally {
@@ -509,7 +621,7 @@ export function UserAppShell() {
       addMessage({ id: crypto.randomUUID(), role: "assistant", content: res.message });
       setActiveTab("chat");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "启动失败");
+      alert(err instanceof Error ? err.message : "未能打开远程协助应用");
     } finally {
       setLaunchingSunlogin(false);
     }
@@ -536,9 +648,7 @@ export function UserAppShell() {
         analyticsCard: refreshed,
         communicationDraft: res.communication_draft ?? m.communicationDraft,
       }));
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+      invalidateScheduleQueries();
     } finally {
       setPlanABusyDate(null);
     }
@@ -558,9 +668,7 @@ export function UserAppShell() {
     setApplyingPlanA(true);
     try {
       const res = await applyCapacityPlanA(proposal.target_date, proposal.plan_a_defer_items);
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+      invalidateScheduleQueries();
       if (res.communication_draft) {
         addMessage({
           id: crypto.randomUUID(),
@@ -591,6 +699,7 @@ export function UserAppShell() {
               messages={messages}
               isSending={isSending}
               isRecording={isRecording}
+              recordingSeconds={recordingSeconds}
               playingVoiceId={playingVoiceId}
               notifConnected={notifConnected}
               approvalBusyId={approvalBusyId}
@@ -599,7 +708,8 @@ export function UserAppShell() {
               planABusyDate={planABusyDate}
               launchingSunlogin={launchingSunlogin}
               onSendText={handleSendText}
-              onToggleVoice={handleToggleVoice}
+              onStartVoiceRecord={handleStartVoiceRecord}
+              onStopVoiceRecord={handleStopVoiceRecord}
               onPlayVoice={handlePlayVoice}
               onOpenRollover={handleOpenRollover}
               onApprovalDecision={handleApprovalDecision}
@@ -614,9 +724,13 @@ export function UserAppShell() {
           {activeTab === "weekly" && (
             <UserWeeklyTab
               plan={weeklyPlan}
+              monthlyCalendar={monthlyCalendar}
+              monthlyLoading={monthlyLoading}
+              monthCursor={monthCursor}
               dailyCapacityMinutes={profile?.daily_capacity_minutes ?? 480}
               weekOffset={weekOffset}
               onChangeWeek={setWeekOffset}
+              onChangeMonth={(year, month) => setMonthCursor({ year, month })}
               onAddEventViaChat={() => setActiveTab("chat")}
               onCompleteEvent={handleCompleteEvent}
               onOpenBriefing={handleOpenBriefing}
@@ -645,6 +759,8 @@ export function UserAppShell() {
             <UserProfileTab
               profile={profile}
               events={events}
+              oauthNotice={oauthNotice}
+              onDismissOauthNotice={() => setOauthNotice(null)}
               onRefreshProfile={() => refetchProfile()}
               onSavePreferences={async (payload) => {
                 await updateUserProfile(payload);

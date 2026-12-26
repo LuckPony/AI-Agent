@@ -3,28 +3,41 @@ import {
   BookOpen,
   Calendar,
   Check,
+  CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
+  ExternalLink,
   Github,
   Link2,
+  Loader2,
   LogOut,
   Monitor,
   Pencil,
   SlidersHorizontal,
   Smartphone,
+  Terminal,
   X,
 } from "lucide-react";
 import {
   createDesktopPairingCode,
+  startGithubOAuth,
   upsertIntegration,
 } from "../../api/chat";
-import type { EventRecord, PairingCodeResponse, UserProfileSettings } from "../../types";
+import type {
+  EventRecord,
+  GithubOAuthStartResponse,
+  PairingCodeResponse,
+  UserProfileSettings,
+} from "../../types";
 import { navigateTo } from "../navigation";
 
 interface UserProfileTabProps {
   profile: UserProfileSettings | null;
   events: EventRecord[];
+  oauthNotice: string | null;
+  onDismissOauthNotice: () => void;
   onRefreshProfile: () => void;
   onSavePreferences: (payload: {
     display_name: string;
@@ -40,6 +53,8 @@ interface UserProfileTabProps {
 export function UserProfileTab({
   profile,
   events,
+  oauthNotice,
+  onDismissOauthNotice,
   onRefreshProfile,
   onSavePreferences,
   onLaunchSunlogin,
@@ -58,11 +73,16 @@ export function UserProfileTab({
 
   const [ghRepo, setGhRepo] = useState("");
   const [ghToken, setGhToken] = useState("");
+  const [ghOAuthLoading, setGhOAuthLoading] = useState(false);
+  const [ghOAuthInfo, setGhOAuthInfo] = useState<GithubOAuthStartResponse | null>(null);
+  const [showManualGhToken, setShowManualGhToken] = useState(false);
+
   const [pairing, setPairing] = useState<PairingCodeResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const ghInt = profile?.integrations.find((i) => i.provider === "github");
   const devInt = profile?.integrations.find((i) => i.provider === "device_probe");
+  const ghLogin = String(ghInt?.config?.github_login ?? "").trim();
 
   const openPrefEditor = () => {
     setDisplayName(profile?.display_name || profile?.username || "");
@@ -71,6 +91,22 @@ export function UserProfileTab({
     const mm = String(profile?.nightly_rollover_minute ?? 30).padStart(2, "0");
     setRolloverTime(`${hh}:${mm}`);
     setShowPrefModal(true);
+  };
+
+  const handleOpenGithub = async () => {
+    setGhRepo(String(ghInt?.config?.repo ?? ""));
+    setGhToken("");
+    setShowManualGhToken(false);
+    setShowGithubModal(true);
+    setGhOAuthLoading(true);
+    try {
+      const info = await startGithubOAuth();
+      setGhOAuthInfo(info);
+    } catch {
+      setGhOAuthInfo(null);
+    } finally {
+      setGhOAuthLoading(false);
+    }
   };
 
   const handleSavePrefs = async () => {
@@ -92,8 +128,9 @@ export function UserProfileTab({
   const handleSaveGithub = async () => {
     setSaving(true);
     try {
+      const prevConfig = (ghInt?.config ?? {}) as Record<string, unknown>;
       await upsertIntegration("github", {
-        config: { repo: ghRepo.trim() },
+        config: { ...prevConfig, repo: ghRepo.trim() },
         secret: ghToken.trim() || undefined,
         is_enabled: true,
       });
@@ -132,6 +169,18 @@ export function UserProfileTab({
   return (
     <div className="flex h-full flex-col bg-[#F7F8FA]">
       <main className="flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-5">
+        {oauthNotice && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
+              <span>{oauthNotice}</span>
+            </div>
+            <button type="button" onClick={onDismissOauthNotice} className="text-emerald-700">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* 顶部空间名片 */}
         <section className="flex items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
           <div className="flex items-center gap-3.5">
@@ -164,11 +213,7 @@ export function UserProfileTab({
           <div className="divide-y divide-[#F1F5F9] overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
             <button
               type="button"
-              onClick={() => {
-                setGhRepo(String(ghInt?.config?.repo ?? ""));
-                setGhToken("");
-                setShowGithubModal(true);
-              }}
+              onClick={handleOpenGithub}
               className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-slate-50"
             >
               <div className="flex items-center gap-3">
@@ -179,8 +224,10 @@ export function UserProfileTab({
                   <div className="text-sm font-medium text-[#111827]">GitHub 代码关联</div>
                   <div className="text-[11px] text-[#6B7280]">
                     {ghInt?.configured
-                      ? `已绑定 ${String(ghInt.config?.repo || "默认仓库")}`
-                      : "自动关联本周提交与周报"}
+                      ? ghLogin
+                        ? `已授权 @${ghLogin}${ghInt.config?.repo ? ` · ${String(ghInt.config.repo)}` : ""}`
+                        : `已绑定 ${String(ghInt.config?.repo || "默认仓库")}`
+                      : "点击跳转 GitHub 授权，自动同步提交与周报"}
                   </div>
                 </div>
               </div>
@@ -191,7 +238,7 @@ export function UserProfileTab({
                     : "bg-slate-100 text-[#6B7280]"
                 }`}
               >
-                {ghInt?.configured ? "已连接" : "去绑定"}
+                {ghInt?.configured ? "已连接" : "去授权"}
                 <ChevronRight className="h-3 w-3" />
               </span>
             </button>
@@ -210,12 +257,12 @@ export function UserProfileTab({
                   <div className="text-[11px] text-[#6B7280]">
                     {devInt?.configured
                       ? `${String(devInt.config?.device_name || "已绑定设备")} · 已配置`
-                      : "生成链接，在电脑浏览器一键绑定"}
+                      : "三步完成绑定，随时查显卡与训练日志"}
                   </div>
                 </div>
               </div>
               <span className="inline-flex items-center gap-0.5 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-[#2563EB]">
-                电脑端配对链接
+                {devInt?.configured ? "管理设备" : "去绑定"}
                 <ChevronRight className="h-3 w-3" />
               </span>
             </button>
@@ -282,8 +329,8 @@ export function UserProfileTab({
                   <BookOpen className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <div className="text-sm font-medium text-[#111827]">承诺账本与历史复盘</div>
-                  <div className="text-[11px] text-[#6B7280]">查看全部 {events.length} 条记录与复盘</div>
+                  <div className="text-sm font-medium text-[#111827]">全部日程与复盘记录</div>
+                  <div className="text-[11px] text-[#6B7280]">共 {events.length} 条记录，可随时补充复盘</div>
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#6B7280]" />
@@ -300,7 +347,7 @@ export function UserProfileTab({
                 </div>
                 <div>
                   <div className="text-sm font-medium text-[#111827]">快捷远程协助</div>
-                  <div className="text-[11px] text-[#6B7280]">白名单安全唤起向日葵</div>
+                  <div className="text-[11px] text-[#6B7280]">一键打开实验电脑向日葵</div>
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#6B7280]" />
@@ -321,7 +368,7 @@ export function UserProfileTab({
               </div>
               <div>
                 <div className="text-sm font-medium text-[#111827]">开发者管理与调试后台</div>
-                <div className="text-[11px] text-[#6B7280]">切换至全量 Trace 与系统监控视图</div>
+                <div className="text-[11px] text-[#6B7280]">查看完整追踪日志与系统调试面板</div>
               </div>
             </div>
             <ChevronRight className="h-4 w-4 text-[#6B7280]" />
@@ -397,14 +444,14 @@ export function UserProfileTab({
         </div>
       )}
 
-      {/* GitHub 绑定弹窗（Write-Only 加密） */}
+      {/* GitHub 授权弹窗（支持一键跳转官方授权 + 手动 Token 备用） */}
       {showGithubModal && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
           onClick={() => setShowGithubModal(false)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl"
+            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
@@ -413,12 +460,54 @@ export function UserProfileTab({
                 <X className="h-4 w-4 text-[#6B7280]" />
               </button>
             </div>
-            <p className="mb-3 text-[11px] leading-relaxed text-[#6B7280]">
-              Token 将使用 AES-256-GCM 绑定你的账号加密存储，保存后永不再返回明文。
-            </p>
+
+            {ghOAuthLoading ? (
+              <div className="flex items-center justify-center py-6 text-xs text-[#6B7280]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#2563EB]" />
+                正在准备 GitHub 授权信息...
+              </div>
+            ) : ghOAuthInfo?.oauth_configured && ghOAuthInfo.authorize_url ? (
+              <div className="mb-4 rounded-2xl border border-slate-200 bg-[#F7F8FA] p-3.5">
+                <p className="text-xs leading-relaxed text-[#374151]">
+                  {ghLogin
+                    ? `当前已授权账号 @${ghLogin}，如需切换账号可重新授权。`
+                    : "点击下方按钮将跳转至 GitHub 官方页面完成一键授权，授权后自动返回。"}
+                </p>
+                <a
+                  href={ghOAuthInfo.authorize_url}
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#111827] py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                >
+                  <Github className="h-4 w-4" />
+                  <span>{ghLogin ? "重新前往 GitHub 授权" : "前往 GitHub 一键授权"}</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            ) : (
+              <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] leading-relaxed text-amber-900">
+                <div className="font-semibold">尚未开启 GitHub 一键跳转授权</div>
+                <p className="mt-1">
+                  在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，把回调地址填为下方链接，再把 Client ID 和 Secret 写入后端 `.env` 即可启用跳转授权：
+                </p>
+                {ghOAuthInfo?.callback_url && (
+                  <button
+                    type="button"
+                    onClick={() => copyText("gh_cb", ghOAuthInfo.callback_url)}
+                    className="mt-2 flex w-full items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700"
+                  >
+                    <span className="truncate">{ghOAuthInfo.callback_url}</span>
+                    {copiedKey === "gh_cb" ? (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="space-y-3 text-xs">
               <div>
-                <label className="mb-1 block text-[#6B7280]">默认仓库（owner/repo）</label>
+                <label className="mb-1 block text-[#6B7280]">默认追踪仓库（owner/repo）</label>
                 <input
                   value={ghRepo}
                   onChange={(e) => setGhRepo(e.target.value)}
@@ -426,54 +515,126 @@ export function UserProfileTab({
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
+
               <div>
-                <label className="mb-1 block text-[#6B7280]">
-                  只读 Access Token {ghInt?.secret_mask ? `（当前：${ghInt.secret_mask}）` : ""}
-                </label>
-                <input
-                  type="password"
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                  placeholder={ghInt?.has_secret ? "留空保持原 Token 不变" : "粘贴 ghp_..."}
-                  className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
-                />
+                <button
+                  type="button"
+                  onClick={() => setShowManualGhToken((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB]"
+                >
+                  <span>备用方式：手动填写个人访问令牌</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${
+                      showManualGhToken ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {showManualGhToken && (
+                  <div className="mt-2">
+                    <input
+                      type="password"
+                      value={ghToken}
+                      onChange={(e) => setGhToken(e.target.value)}
+                      placeholder={ghInt?.has_secret ? "留空保持当前授权不变" : "粘贴 ghp_..."}
+                      className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
+                    />
+                    <p className="mt-1 text-[10px] text-[#9CA3AF]">
+                      令牌将加密安全保存，不会明文回显。
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
+
             <button
               type="button"
               disabled={saving}
               onClick={handleSaveGithub}
               className="mt-4 w-full rounded-xl bg-[#2563EB] py-2.5 text-sm font-medium text-white disabled:opacity-50"
             >
-              {saving ? "加密保存中..." : "保存绑定"}
+              {saving ? "保存中..." : "保存仓库与配置"}
             </button>
           </div>
         </div>
       )}
 
-      {/* 电脑端配对链接弹窗 */}
+      {/* 实验电脑绑定三步向导弹窗 */}
       {showPairModal && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
           onClick={() => setShowPairModal(false)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl"
+            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#111827]">电脑端绑定链接</h3>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#111827]">如何绑定实验电脑</h3>
               <button type="button" onClick={() => setShowPairModal(false)}>
                 <X className="h-4 w-4 text-[#6B7280]" />
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-[#6B7280]">
-              手机小屏填写路径/Token 不方便？复制下方一次性链接在电脑浏览器打开即可完成绑定（15 分钟内有效，仅限单次使用）。
-            </p>
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2.5 text-xs text-[#111827]">
-              <Link2 className="h-4 w-4 shrink-0 text-[#2563EB]" />
-              <span className="truncate font-mono">{fullPairUrl || "生成中..."}</span>
+
+            <div className="space-y-3 text-xs">
+              {/* 第 1 步 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
+                    1
+                  </span>
+                  <span>在实验电脑启动设备服务</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  在要监控的电脑终端里运行下方命令（日志路径在电脑的 `backend/.env` 中配置）：
+                </p>
+                <div className="mt-2 flex items-center justify-between rounded-xl bg-slate-900 px-3 py-2 font-mono text-[11px] text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Terminal className="h-3.5 w-3.5" />
+                    make mcp-device
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText("cmd_device", "make mcp-device")}
+                    className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white"
+                  >
+                    {copiedKey === "cmd_device" ? "已复制" : "复制"}
+                  </button>
+                </div>
+              </div>
+
+              {/* 第 2 步 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
+                    2
+                  </span>
+                  <span>确认电脑的访问地址</span>
+                </div>
+                <ul className="mt-1.5 space-y-1 text-[11px] text-[#6B7280]">
+                  <li>• 同一台电脑：`http://127.0.0.1:8004/mcp`</li>
+                  <li>• 同一 Wi-Fi / 局域网：`http://电脑局域网IP:8004/mcp`</li>
+                  <li>• 跨网络远程（推荐 Tailscale）：`http://100.x.x.x:8004/mcp`</li>
+                </ul>
+              </div>
+
+              {/* 第 3 步 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
+                    3
+                  </span>
+                  <span>在电脑浏览器打开配对链接填入并测试</span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                  下方是一次性免密配对链接（15 分钟有效），发到电脑打开填写更方便：
+                </p>
+                <div className="mt-2 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[11px] text-[#111827]">
+                  <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
+                  <span className="truncate font-mono">{fullPairUrl || "生成中..."}</span>
+                </div>
+              </div>
             </div>
+
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -481,8 +642,12 @@ export function UserProfileTab({
                 onClick={() => copyText("pair", fullPairUrl)}
                 className="flex items-center justify-center gap-1 rounded-xl bg-[#2563EB] py-2.5 text-xs font-medium text-white disabled:opacity-50"
               >
-                {copiedKey === "pair" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedKey === "pair" ? "已复制链接" : "复制链接"}
+                {copiedKey === "pair" ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedKey === "pair" ? "已复制链接" : "复制发到电脑"}
               </button>
               <button
                 type="button"
@@ -492,7 +657,7 @@ export function UserProfileTab({
                 }}
                 className="rounded-xl border border-[#E5E7EB] bg-white py-2.5 text-xs font-medium text-[#111827]"
               >
-                当前设备打开
+                本机直接去绑定
               </button>
             </div>
           </div>
@@ -527,8 +692,12 @@ export function UserProfileTab({
                     <div className="min-w-0 flex-1 pr-2">
                       <div className="truncate font-semibold text-[#111827]">{ev.title}</div>
                       <div className="mt-0.5 text-[11px] text-[#6B7280]">
-                        版本 v{ev.version} · {ev.status === "done" ? "已完成" : ev.status === "cancelled" ? "已取消" : "进行中"}
-                        {ev.actual_minutes ? ` · 实际 ${ev.actual_minutes}m` : ""}
+                        {ev.status === "done"
+                          ? "已完成"
+                          : ev.status === "cancelled"
+                          ? "已取消"
+                          : "进行中"}
+                        {ev.actual_minutes ? ` · 实际耗时 ${ev.actual_minutes} 分钟` : ""}
                       </div>
                     </div>
                     <button

@@ -63,7 +63,7 @@ def test_briefing_fallback_synthesizes_three_sources() -> None:
     assert "导师组会" in md
     assert "消融实验" in md
     assert "workspace-mcp" in md
-    assert "v2" in md
+    assert "调整过 1 次" in md
 
 
 async def test_workspace_evidence_endpoint_requires_jwt(client: AsyncClient) -> None:

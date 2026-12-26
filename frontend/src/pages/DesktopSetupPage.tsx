@@ -2,22 +2,27 @@ import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   Bell,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Github,
   Loader2,
   Monitor,
   ShieldCheck,
   Sparkles,
+  Terminal,
 } from "lucide-react";
 import {
   exchangePairingCode,
   fetchDeviceProbe,
   fetchUserProfile,
+  startGithubOAuth,
   upsertIntegration,
 } from "../api/chat";
 import { LoginView } from "../components/LoginView";
 import { useAppStore } from "../store/useAppStore";
-import type { UserProfileSettings } from "../types";
+import type { GithubOAuthStartResponse, UserProfileSettings } from "../types";
 import { navigateTo } from "./navigation";
 
 export function DesktopSetupPage() {
@@ -27,7 +32,9 @@ export function DesktopSetupPage() {
   const [exchanging, setExchanging] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfileSettings | null>(null);
+  const [ghOAuth, setGhOAuth] = useState<GithubOAuthStartResponse | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   const [ghRepo, setGhRepo] = useState("");
   const [ghToken, setGhToken] = useState("");
@@ -60,8 +67,12 @@ export function DesktopSetupPage() {
 
   const loadProfile = async () => {
     try {
-      const p = await fetchUserProfile();
+      const [p, oauth] = await Promise.all([
+        fetchUserProfile(),
+        startGithubOAuth().catch(() => null),
+      ]);
       setProfile(p);
+      setGhOAuth(oauth);
       const gh = p.integrations.find((i) => i.provider === "github");
       const dev = p.integrations.find((i) => i.provider === "device_probe");
       setGhRepo(String(gh?.config?.repo ?? ""));
@@ -82,7 +93,7 @@ export function DesktopSetupPage() {
       <div className="flex min-h-full items-center justify-center bg-[#EEF0F4]">
         <div className="flex items-center gap-2 rounded-2xl bg-white px-6 py-4 text-sm text-[#111827] shadow-sm">
           <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
-          正在安全核验电脑端一次性配对链接...
+          正在核验电脑端一次性配对链接...
         </div>
       </div>
     );
@@ -118,7 +129,7 @@ export function DesktopSetupPage() {
       });
       clearInput();
       await loadProfile();
-      setSavedNotice(`已加密保存「${label}」配置（AES-256-GCM）`);
+      setSavedNotice(`已安全保存「${label}」绑定配置`);
     } catch (err) {
       alert(err instanceof Error ? err.message : "保存失败");
     } finally {
@@ -127,17 +138,27 @@ export function DesktopSetupPage() {
   };
 
   const handleTestProbe = async () => {
-    setProbeResult("检测中...");
+    setProbeResult("正在连接实验电脑...");
     try {
       const res = await fetchDeviceProbe(deviceAlias || undefined);
       setProbeResult(`连接成功：${res.gpu_summary}`);
     } catch (err) {
-      setProbeResult(`检测失败：${err instanceof Error ? err.message : "未知错误"}`);
+      setProbeResult(`连接失败：${err instanceof Error ? err.message : "请检查服务是否已启动"}`);
     }
+  };
+
+  const handleCopyCmd = async () => {
+    await navigator.clipboard.writeText("make mcp-device");
+    setCopiedCmd(true);
+    setTimeout(() => setCopiedCmd(false), 1800);
   };
 
   const getMask = (provider: string) =>
     profile?.integrations.find((i) => i.provider === provider)?.secret_mask ?? null;
+
+  const ghLogin = String(
+    profile?.integrations.find((i) => i.provider === "github")?.config?.github_login ?? ""
+  ).trim();
 
   return (
     <div className="min-h-full bg-[#F7F8FA] px-4 py-8">
@@ -148,9 +169,9 @@ export function DesktopSetupPage() {
               <Sparkles className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-[#111827]">电脑端宽屏绑定中心</h1>
+              <h1 className="text-base font-bold text-[#111827]">电脑端设备与账号绑定中心</h1>
               <p className="text-xs text-[#6B7280]">
-                当前账号：{profile?.display_name || profile?.username} · 所有密钥经 AES-256-GCM 绑定租户加密落库
+                当前账号：{profile?.display_name || profile?.username} · 所有授权凭据仅属于你的账号并加密保存
               </p>
             </div>
           </div>
@@ -183,13 +204,36 @@ export function DesktopSetupPage() {
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           {/* GitHub */}
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-            <div className="flex items-center gap-2 font-semibold text-[#111827]">
-              <Github className="h-5 w-5" />
-              <span>GitHub 代码提交关联</span>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                <Github className="h-5 w-5" />
+                <span>GitHub 代码提交关联</span>
+              </div>
+              {ghLogin && (
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-[#10B981]">
+                  @{ghLogin}
+                </span>
+              )}
             </div>
+
+            {ghOAuth?.oauth_configured && ghOAuth.authorize_url ? (
+              <a
+                href={ghOAuth.authorize_url}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#111827] py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+              >
+                <Github className="h-4 w-4" />
+                <span>{ghLogin ? "重新前往 GitHub 授权" : "前往 GitHub 一键授权"}</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            ) : (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
+                如需跳转 GitHub 官方授权，可在 `backend/.env` 配置 OAuth App Client ID/Secret；也可直接在下方手动填写访问令牌。
+              </p>
+            )}
+
             <div className="space-y-2.5 text-xs">
               <div>
-                <label className="mb-1 block text-[#6B7280]">默认仓库（owner/repo）</label>
+                <label className="mb-1 block text-[#6B7280]">默认追踪仓库（owner/repo）</label>
                 <input
                   value={ghRepo}
                   onChange={(e) => setGhRepo(e.target.value)}
@@ -199,13 +243,13 @@ export function DesktopSetupPage() {
               </div>
               <div>
                 <label className="mb-1 block text-[#6B7280]">
-                  只读 PAT {getMask("github") ? `（已保存：${getMask("github")}）` : ""}
+                  备用访问令牌 {getMask("github") ? `（已保存：${getMask("github")}）` : ""}
                 </label>
                 <input
                   type="password"
                   value={ghToken}
                   onChange={(e) => setGhToken(e.target.value)}
-                  placeholder="留空保持不变"
+                  placeholder="已通过一键授权可留空"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -213,11 +257,20 @@ export function DesktopSetupPage() {
                 type="button"
                 disabled={busyProvider === "github"}
                 onClick={() =>
-                  saveProvider("github", { repo: ghRepo.trim() }, ghToken, () => setGhToken(""), "GitHub")
+                  saveProvider(
+                    "github",
+                    {
+                      ...(profile?.integrations.find((i) => i.provider === "github")?.config ?? {}),
+                      repo: ghRepo.trim(),
+                    },
+                    ghToken,
+                    () => setGhToken(""),
+                    "GitHub"
+                  )
                 }
                 className="w-full rounded-xl bg-[#2563EB] py-2 text-xs font-medium text-white disabled:opacity-50"
               >
-                加密保存 GitHub 绑定
+                保存 GitHub 配置
               </button>
             </div>
           </section>
@@ -226,8 +279,31 @@ export function DesktopSetupPage() {
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2 font-semibold text-[#111827]">
               <Monitor className="h-5 w-5" />
-              <span>实验电脑设备巡检绑定</span>
+              <span>实验电脑设备绑定</span>
             </div>
+
+            <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-slate-700">
+              <div className="font-semibold text-[#111827]">快速绑定步骤：</div>
+              <p className="mt-1">1. 在实验电脑终端执行下方命令启动服务：</p>
+              <div className="mt-1 flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Terminal className="h-3.5 w-3.5" />
+                  make mcp-device
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyCmd}
+                  className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-[10px] text-white"
+                >
+                  {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  {copiedCmd ? "已复制" : "复制"}
+                </button>
+              </div>
+              <p className="mt-1.5">
+                2. 填写下方地址（本机填 `http://127.0.0.1:8004/mcp`，局域网填内网 IP，跨网填 Tailscale IP）与电脑 `backend/.env` 中的 `MCP_AUTH_TOKEN`，保存后点「测试连接」。
+              </p>
+            </div>
+
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="mb-1 block text-[#6B7280]">设备备注名</label>
@@ -238,26 +314,27 @@ export function DesktopSetupPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[#6B7280]">专网 MCP 地址（Tailscale / 内网）</label>
+                <label className="mb-1 block text-[#6B7280]">设备服务地址</label>
                 <input
                   value={deviceUrl}
                   onChange={(e) => setDeviceUrl(e.target.value)}
-                  placeholder="http://100.x.x.x:8004/mcp"
+                  placeholder="例如：http://127.0.0.1:8004/mcp 或 http://100.x.x.x:8004/mcp"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[#6B7280]">默认实验日志别名</label>
+                <label className="mb-1 block text-[#6B7280]">默认实验日志别名（可选）</label>
                 <input
                   value={deviceAlias}
                   onChange={(e) => setDeviceAlias(e.target.value)}
-                  placeholder="例如：train_main"
+                  placeholder="对应电脑 .env 中 DEVICE_EXPERIMENT_LOGS 的别名，如 train_main"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[#6B7280]">
-                  设备 Bearer Token {getMask("device_probe") ? `（已保存：${getMask("device_probe")}）` : ""}
+                  设备访问口令（MCP_AUTH_TOKEN）{" "}
+                  {getMask("device_probe") ? `（已保存：${getMask("device_probe")}）` : ""}
                 </label>
                 <input
                   type="password"
@@ -293,10 +370,10 @@ export function DesktopSetupPage() {
                   onClick={handleTestProbe}
                   className="rounded-xl border border-[#E5E7EB] bg-white py-2 text-xs font-medium text-[#111827]"
                 >
-                  测试只读巡检
+                  测试连接
                 </button>
               </div>
-              {probeResult && <p className="text-[11px] text-[#6B7280]">{probeResult}</p>}
+              {probeResult && <p className="text-[11px] text-[#374151]">{probeResult}</p>}
             </div>
           </section>
 
@@ -304,7 +381,7 @@ export function DesktopSetupPage() {
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2 font-semibold text-[#111827]">
               <ShieldCheck className="h-5 w-5 text-indigo-600" />
-              <span>Notion 文档只读授权</span>
+              <span>Notion 文档只读关联</span>
             </div>
             <div className="space-y-2.5 text-xs">
               <div>
@@ -327,7 +404,7 @@ export function DesktopSetupPage() {
                 }
                 className="w-full rounded-xl bg-[#2563EB] py-2 text-xs font-medium text-white disabled:opacity-50"
               >
-                加密保存 Notion
+                保存 Notion 关联
               </button>
             </div>
           </section>
@@ -336,12 +413,12 @@ export function DesktopSetupPage() {
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2 font-semibold text-[#111827]">
               <Bell className="h-5 w-5 text-emerald-600" />
-              <span>飞书机器人提醒兜底</span>
+              <span>飞书提醒推送通道</span>
             </div>
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="mb-1 block text-[#6B7280]">
-                  Webhook URL {getMask("feishu") ? `（已保存：${getMask("feishu")}）` : ""}
+                  Webhook 地址 {getMask("feishu") ? `（已保存：${getMask("feishu")}）` : ""}
                 </label>
                 <input
                   type="password"
@@ -355,11 +432,11 @@ export function DesktopSetupPage() {
                 type="button"
                 disabled={busyProvider === "feishu"}
                 onClick={() =>
-                  saveProvider("feishu", {}, feishuWebhook, () => setFeishuWebhook(""), "飞书 Webhook")
+                  saveProvider("feishu", {}, feishuWebhook, () => setFeishuWebhook(""), "飞书推送")
                 }
                 className="w-full rounded-xl bg-[#2563EB] py-2 text-xs font-medium text-white disabled:opacity-50"
               >
-                加密保存提醒通道
+                保存提醒通道
               </button>
             </div>
           </section>
