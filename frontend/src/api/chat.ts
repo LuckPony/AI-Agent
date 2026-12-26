@@ -452,7 +452,7 @@ export async function resumeApprovalStream(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(err.detail ?? `HTTP ${response.status}`);
   }
 
   await consumeSseStream(response, (eventName, payload) =>

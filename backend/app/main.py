@@ -8,7 +8,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, chat, device, events, health, knowledge, schedule, traces, workspace
+from app.api.routes import (
+    auth,
+    chat,
+    device,
+    events,
+    health,
+    knowledge,
+    schedule,
+    traces,
+    workspace,
+)
 from app.core.checkpointer import close_checkpointer, init_checkpointer
 from app.core.config import settings
 from app.core.database import dispose_engine

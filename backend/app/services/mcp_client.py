@@ -359,7 +359,7 @@ class MCPToolClient:
                 arguments=args,
             )
             data = remote if isinstance(remote, dict) else {"result": remote}
-        except Exception as exc:
+        except Exception:
             if not settings.mcp_auto_fallback_local:
                 raise
             transport = "inprocess-fallback"
