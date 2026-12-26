@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     briefing_window_min_minutes: int = 30
     briefing_window_max_minutes: int = 65
 
+    # GitHub OAuth App 一键跳转授权配置（在 GitHub Developer Settings -> OAuth Apps 创建）
+    github_oauth_client_id: str = ""
+    github_oauth_client_secret: str = ""
+    github_oauth_redirect_uri: str = "http://localhost:8080/api/settings/oauth/github/callback"
+    frontend_base_url: str = "http://localhost:8080"
+
     # V3c 跨设备只读巡检与受限白名单启动配置（部署至台式机时改 DEVICE_MCP_HOST 为 Tailscale IP）
     device_mcp_host: str = "127.0.0.1"
     # 格式：alias1=D:\logs\train.log;alias2=D:\logs\eval.log

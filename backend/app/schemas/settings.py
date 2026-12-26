@@ -53,3 +53,10 @@ class PairingCodeResponse(BaseModel):
     code: str
     setup_path: str
     expires_at: datetime
+
+
+class GithubOAuthStartResponse(BaseModel):
+    oauth_configured: bool
+    authorize_url: str | None = None
+    callback_url: str
+    guide: str

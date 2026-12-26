@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -13,6 +22,7 @@ from app.repositories.user_repo import (
     UserRepository,
 )
 from app.schemas.settings import (
+    GithubOAuthStartResponse,
     IntegrationProviderEnum,
     IntegrationRead,
     IntegrationUpsertRequest,
@@ -63,6 +73,44 @@ def _to_integration_read(
         config=dict(record.config_json or {}),
         updated_at=record.updated_at,
     )
+
+
+def _build_github_oauth_state(user_id: uuid.UUID) -> str:
+    now = datetime.now(UTC)
+    payload = {
+        "purpose": "github_oauth",
+        "uid": str(user_id),
+        "nonce": secrets.token_urlsafe(12),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=10)).timestamp()),
+    }
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+
+
+def _parse_github_oauth_state(state_token: str) -> uuid.UUID | None:
+    try:
+        payload: dict[str, Any] = jwt.decode(
+            state_token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+        )
+    except jwt.InvalidTokenError:
+        return None
+    if payload.get("purpose") != "github_oauth":
+        return None
+    raw_uid = payload.get("uid")
+    if not isinstance(raw_uid, str):
+        return None
+    try:
+        return uuid.UUID(raw_uid)
+    except ValueError:
+        return None
+
+
+def _profile_redirect(params: dict[str, str]) -> RedirectResponse:
+    base = settings.frontend_base_url.rstrip("/")
+    query = urlencode({"tab": "profile", **params})
+    return RedirectResponse(url=f"{base}/?{query}", status_code=status.HTTP_302_FOUND)
 
 
 @router.get("/profile", response_model=UserProfileSettingsResponse)
@@ -172,3 +220,122 @@ async def create_desktop_pairing_code(
         setup_path=f"/setup/desktop?code={pairing.code}",
         expires_at=pairing.expires_at,
     )
+
+
+@router.get("/oauth/github/start", response_model=GithubOAuthStartResponse)
+async def start_github_oauth(
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> GithubOAuthStartResponse:
+    """生成 GitHub 官方 OAuth 授权页面跳转链接；若尚未在服务端配置 OAuth App 则返回引导说明。"""
+    client_id = settings.github_oauth_client_id.strip()
+    client_secret = settings.github_oauth_client_secret.strip()
+    callback_url = settings.github_oauth_redirect_uri.strip()
+
+    if not client_id or not client_secret:
+        return GithubOAuthStartResponse(
+            oauth_configured=False,
+            authorize_url=None,
+            callback_url=callback_url,
+            guide=(
+                "当前服务器尚未配置 GitHub OAuth 应用。"
+                "请前往 GitHub → Settings → Developer settings → OAuth Apps 新建应用，"
+                f"将回调地址填为 {callback_url}，并将 Client ID / Client Secret 写入 backend/.env。"
+                "也可以先展开下方「手动填写访问令牌」完成关联。"
+            ),
+        )
+
+    user = await _get_or_provision_user(session, current_user)
+    state_token = _build_github_oauth_state(user.id)
+    query = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": callback_url,
+            "scope": "repo read:user",
+            "state": state_token,
+        }
+    )
+    return GithubOAuthStartResponse(
+        oauth_configured=True,
+        authorize_url=f"https://github.com/login/oauth/authorize?{query}",
+        callback_url=callback_url,
+        guide="点击后将跳转至 GitHub 官方页面完成授权，授权后自动返回本应用。",
+    )
+
+
+@router.get("/oauth/github/callback")
+async def github_oauth_callback(
+    code: str = Query(default=""),
+    state: str = Query(default=""),
+    error: str = Query(default=""),
+    session: AsyncSession = Depends(get_db),
+) -> RedirectResponse:
+    """GitHub OAuth 授权回调：校验 state、换取 access_token 并加密写入当前租户配置。"""
+    if error:
+        return _profile_redirect({"github": "cancelled"})
+
+    user_id = _parse_github_oauth_state(state)
+    if user_id is None or not code.strip():
+        return _profile_redirect({"github": "error", "reason": "invalid_state"})
+
+    client_id = settings.github_oauth_client_id.strip()
+    client_secret = settings.github_oauth_client_secret.strip()
+    callback_url = settings.github_oauth_redirect_uri.strip()
+    if not client_id or not client_secret:
+        return _profile_redirect({"github": "error", "reason": "not_configured"})
+
+    user = await UserRepository(session).get_by_id(user_id)
+    if user is None:
+        return _profile_redirect({"github": "error", "reason": "user_not_found"})
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token_resp = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code": code.strip(),
+                    "redirect_uri": callback_url,
+                },
+            )
+            token_resp.raise_for_status()
+            token_data: dict[str, Any] = token_resp.json()
+            access_token = str(token_data.get("access_token") or "").strip()
+            if not access_token:
+                return _profile_redirect({"github": "error", "reason": "token_exchange_failed"})
+
+            gh_login = ""
+            gh_avatar = ""
+            user_resp = await client.get(
+                "https://api.github.com/user",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            if user_resp.is_success:
+                gh_profile: dict[str, Any] = user_resp.json()
+                gh_login = str(gh_profile.get("login") or "").strip()
+                gh_avatar = str(gh_profile.get("avatar_url") or "").strip()
+    except Exception:
+        return _profile_redirect({"github": "error", "reason": "network_error"})
+
+    int_repo = IntegrationRepository(session)
+    existing = await int_repo.get_by_provider(user.id, IntegrationProviderEnum.GITHUB.value)
+    merged_config: dict[str, Any] = dict(existing.config_json or {}) if existing else {}
+    merged_config["auth_mode"] = "oauth"
+    if gh_login:
+        merged_config["github_login"] = gh_login
+    if gh_avatar:
+        merged_config["avatar_url"] = gh_avatar
+
+    await int_repo.upsert_integration(
+        user_id=user.id,
+        provider=IntegrationProviderEnum.GITHUB.value,
+        config_json=merged_config,
+        secret=access_token,
+        is_enabled=True,
+    )
+    return _profile_redirect({"github": "connected", "login": gh_login})
