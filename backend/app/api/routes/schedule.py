@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import calendar
 import hmac
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.calendar_anchor import get_now
+from app.core.calendar_anchor import get_local_tz, get_now
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
@@ -20,6 +21,8 @@ from app.schemas.schedule import (
     CalendarSubscribeInfo,
     CommunicationDraftRequest,
     CommunicationDraftResponse,
+    MonthlyCalendarResponse,
+    MonthlyDaySummary,
     PushSubscribeRequest,
     RolloverActionEnum,
     RolloverActionRequest,
@@ -61,6 +64,57 @@ async def get_weekly_schedule(
         now=now,
         week_offset=week_offset,
     )
+
+
+@router.get("/schedule/monthly", response_model=MonthlyCalendarResponse)
+async def get_monthly_schedule(
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    session: AsyncSession = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+) -> MonthlyCalendarResponse:
+    """获取指定月份每日任务量摘要（用于月历视图，按当前用户严格隔离）。"""
+    tz = get_local_tz()
+    now = get_now()
+    target_year = year or now.year
+    target_month = month or now.month
+    _, days_in_month = calendar.monthrange(target_year, target_month)
+
+    start_dt = datetime(target_year, target_month, 1, 0, 0, 0, tzinfo=tz)
+    if target_month == 12:
+        end_dt = datetime(target_year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
+    else:
+        end_dt = datetime(target_year, target_month + 1, 1, 0, 0, 0, tzinfo=tz)
+
+    repo = EventRepository(session)
+    rows = await repo.list_events_in_range(start_dt, end_dt, owner_username=current_user)
+
+    counts: dict[date, int] = {}
+    minutes: dict[date, int] = {}
+    high_flags: dict[date, bool] = {}
+
+    for ev in rows:
+        if ev.start_time is None or ev.status == "cancelled":
+            continue
+        local_day = ev.start_time.astimezone(tz).date()
+        counts[local_day] = counts.get(local_day, 0) + 1
+        minutes[local_day] = minutes.get(local_day, 0) + int(ev.estimated_minutes or 0)
+        if ev.authority_level == "high":
+            high_flags[local_day] = True
+
+    days: list[MonthlyDaySummary] = []
+    for day_num in range(1, days_in_month + 1):
+        d = date(target_year, target_month, day_num)
+        days.append(
+            MonthlyDaySummary(
+                date=d.isoformat(),
+                event_count=counts.get(d, 0),
+                total_estimated_minutes=minutes.get(d, 0),
+                has_high_authority=high_flags.get(d, False),
+            )
+        )
+
+    return MonthlyCalendarResponse(year=target_year, month=target_month, days=days)
 
 
 @router.get("/calendar/subscribe-info", response_model=CalendarSubscribeInfo)

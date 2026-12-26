@@ -27,6 +27,19 @@ class WeeklyPlanResponse(BaseModel):
     unscheduled: list[EventRead] = Field(default_factory=list)
 
 
+class MonthlyDaySummary(BaseModel):
+    date: str  # YYYY-MM-DD
+    event_count: int
+    total_estimated_minutes: int
+    has_high_authority: bool = False
+
+
+class MonthlyCalendarResponse(BaseModel):
+    year: int
+    month: int
+    days: list[MonthlyDaySummary]
+
+
 class CalendarSubscribeInfo(BaseModel):
     ics_path: str
     reminder_minutes_before: int = 10
