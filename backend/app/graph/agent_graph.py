@@ -15,7 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from pydantic import SecretStr, ValidationError
 
-from app.core.calendar_anchor import build_anchored_calendar_table, get_now
+from app.core.calendar_anchor import build_anchored_calendar_table, get_local_tz, get_now
 from app.core.checkpointer import get_checkpointer
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
@@ -36,6 +36,11 @@ from app.schemas.agent_intent import (
     validate_intent_semantics,
 )
 from app.schemas.approval import ApprovalType
+from app.services.analytics_service import (
+    build_weekly_analytics,
+    evaluate_day_capacity_overload,
+    generate_weekly_report,
+)
 from app.services.calendar_service import get_sunday_week_bounds
 from app.services.communication_service import generate_communication_draft
 from app.services.mcp_client import mcp_client
@@ -68,6 +73,17 @@ RECALL_SYSTEM_PROMPT = """你是用户的个人复盘记忆幕僚。
 3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
 
 _TRAILING_PUNCT_RE = re.compile(r"[？?！!。.,，、\s]+$")
+
+_ANALYTICS_PATTERNS = re.compile(
+    r"(?:(?:生成|写一下|写一份|出一下|出一份|汇总|总结|帮我写|帮我生成).{0,8}周报"
+    r"|^周报草稿$|^本周周报$|^自动周报$"
+    r"|(?:分析|看看|查一下|查看|评估|帮我看|帮我分析).{0,10}(?:负载|超载|带宽|容量|工时偏差|工时校准|耗时偏差|效率分析|每周分析)"
+    r"|(?:预估|估算).{0,4}(?:vs|和|与|对比).{0,4}(?:实际|耗时|工时)"
+    r"|(?:工时校准|工时偏差|个人容量|带宽分析|负载分析))"
+)
+_ANALYTICS_BLOCK_SIGNALS = re.compile(
+    r"(明天|明日|后天|大后天|今晚|下周[一二三四五六日]|周[一二三四五六日]|\d+点|\d+:\d+|提交|交周报|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
+)
 
 _QUERY_PATTERNS = re.compile(
     r"(?:^(?:我)?(?:本周|这周|下周|上周|今天|今日|明天|明日|后天)?(?:的)?(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项)(?:有哪些|是什么|吗|呢)?$"
@@ -106,6 +122,16 @@ _EVENT_SIGNALS = re.compile(
 
 def _strip_query_text(text: str) -> str:
     return _TRAILING_PUNCT_RE.sub("", text.strip())
+
+
+def _is_analytics_or_report(text: str) -> bool:
+    """精确率优先的周度分析/工时校准/周报草稿路由判定（严禁误杀“下周五提交周报”类建单）。"""
+    normalized = _strip_query_text(text)
+    if not normalized:
+        return False
+    return bool(_ANALYTICS_PATTERNS.search(normalized)) and not bool(
+        _ANALYTICS_BLOCK_SIGNALS.search(normalized)
+    )
 
 
 def _is_query_schedule(text: str) -> bool:
@@ -293,6 +319,29 @@ async def _find_blocked_downstream(
         return await repo.find_blocked_downstream(root_event_id, new_upstream_end)
 
 
+async def _evaluate_capacity_for_event(
+    *,
+    start_dt: datetime,
+    title: str,
+    estimated_minutes: int,
+    authority_level: str,
+) -> dict[str, Any] | None:
+    tz = get_local_tz()
+    local_start = start_dt.astimezone(tz) if start_dt.tzinfo else start_dt.replace(tzinfo=tz)
+    week_start, _, week_start_dt, week_end_dt = get_sunday_week_bounds(local_start, week_offset=0)
+    week_events = await _query_events_in_range(week_start_dt, week_end_dt)
+    proposal = evaluate_day_capacity_overload(
+        target_date=local_start.date(),
+        incoming_title=title,
+        incoming_minutes=estimated_minutes,
+        incoming_authority=authority_level,
+        week_events=week_events,
+        week_start=week_start,
+        daily_capacity_minutes=max(60, int(settings.daily_capacity_minutes)),
+    )
+    return proposal.model_dump(mode="json") if proposal is not None else None
+
+
 async def _record_trace(state: AgentState, final_action: str, duration_ms: float) -> str | None:
     try:
         saved = state.get("saved_event") or state.get("existing_event")
@@ -367,7 +416,7 @@ def route_after_dedup(state: AgentState) -> str:
 
 
 async def route_node(state: AgentState) -> AgentState:
-    """前置分流剪枝节点：0 Token 拦截纯闲聊、日程查询、历史复盘召回与跨设备只读巡检。"""
+    """前置分流剪枝节点：0 Token 拦截纯闲聊、周度分析/周报、日程查询、历史复盘召回与跨设备只读巡检。"""
     t0 = time.perf_counter()
     user_text = (state.get("user_text") or "").strip()
     has_image = bool(state.get("image_base64"))
@@ -376,6 +425,8 @@ async def route_node(state: AgentState) -> AgentState:
     if not has_image:
         if _is_device_probe(user_text):
             route_intent = "device_probe"
+        elif _is_analytics_or_report(user_text):
+            route_intent = "analytics_report"
         elif _is_knowledge_recall(user_text):
             route_intent = "recall_knowledge"
         elif _is_query_schedule(user_text):
@@ -414,7 +465,49 @@ def route_after_router(state: AgentState) -> str:
         return "knowledge_recall_node"
     if intent == "device_probe":
         return "device_probe_node"
+    if intent == "analytics_report":
+        return "analytics_node"
     return "parse_node"
+
+
+async def analytics_node(state: AgentState) -> AgentState:
+    """周度容量超载分析、预估 vs 实际工时校准与自动周报草稿生成节点。"""
+    t0 = time.perf_counter()
+    user_text = (state.get("user_text") or "").strip()
+    week_offset = -1 if "上周" in user_text else 1 if "下周" in user_text else 0
+    wants_report = "周报" in user_text
+
+    analytics = await build_weekly_analytics(week_offset=week_offset)
+    analytics_dict = analytics.model_dump(mode="json")
+
+    report_dict: dict[str, Any] | None = None
+    mcp_calls = list(state.get("mcp_calls") or [])
+    final_action = "weekly_analytics"
+    if wants_report:
+        report = await generate_weekly_report(week_offset=week_offset, use_llm=True)
+        report_dict = report.model_dump(mode="json")
+        mcp_calls.extend(report.mcp_calls)
+        final_action = "weekly_report"
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["analytics_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("analytics_node")
+
+    return {
+        "analytics_payload": analytics_dict,
+        "weekly_report_payload": report_dict,
+        "mcp_calls": mcp_calls,
+        "is_valid": True,
+        "final_action": final_action,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "context_watermark_ratio": 0.0,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
 
 
 async def query_node(state: AgentState) -> AgentState:
@@ -492,7 +585,9 @@ async def device_probe_node(state: AgentState) -> AgentState:
 
     if _LAUNCH_INTENT_RE.search(user_text):
         lower = user_text.lower()
-        target_app = "sunlogin" if ("向日葵" in user_text or "sunlogin" in lower) else "unauthorized_shell"
+        target_app = (
+            "sunlogin" if ("向日葵" in user_text or "sunlogin" in lower) else "unauthorized_shell"
+        )
         try:
             launch_res, launch_trace = await _launch_app_via_mcp(app=target_app, reason=user_text)
             mcp_calls.append(launch_trace)
@@ -768,7 +863,7 @@ def route_after_validate(state: AgentState) -> str:
 
 
 async def guard_and_conflict_node(state: AgentState) -> AgentState:
-    """确定性安全与冲突守卫：Scope Guard 高权威门禁 + SQL 区间重叠 + DAG 下游阻塞检测。"""
+    """确定性安全与负载守卫：Scope Guard 高权威门禁 + 时间重叠 + DAG 阻塞 + 个人容量超载 A/B 审批。"""
     t0 = time.perf_counter()
     intent_dict = state.get("validated_intent")
     needs_approval = False
@@ -777,6 +872,7 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
     target_event: dict[str, Any] | None = None
     blocked_downstream: list[dict[str, Any]] = []
     suggested_slot_iso: str | None = None
+    capacity_proposal: dict[str, Any] | None = None
 
     if intent_dict:
         payload = ParsedIntentPayload.model_validate(intent_dict)
@@ -848,6 +944,26 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
                     "conflicts": conflicts,
                     "suggested_slot": suggested_slot_iso,
                 }
+            else:
+                capacity_proposal = await _evaluate_capacity_for_event(
+                    start_dt=payload.start_time,
+                    title=payload.title or "新任务",
+                    estimated_minutes=payload.estimated_minutes,
+                    authority_level=payload.authority_level.value,
+                )
+                if capacity_proposal is not None:
+                    needs_approval = True
+                    load_pct = round(float(capacity_proposal["load_ratio"]) * 100)
+                    approval_payload = {
+                        "approval_type": ApprovalType.CAPACITY_OVERLOAD.value,
+                        "summary": (
+                            f"{capacity_proposal['weekday_label']}（{capacity_proposal['target_date']}）"
+                            f"排入「{payload.title}」后将超载 {capacity_proposal['overtime_hours']} 小时"
+                            f"（负载 {load_pct}%）。请选择方案 A 或方案 B 确认："
+                        ),
+                        "proposed_intent": intent_dict,
+                        "capacity_proposal": capacity_proposal,
+                    }
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -862,6 +978,7 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
         "target_event": target_event,
         "blocked_downstream_events": blocked_downstream,
         "suggested_slot_iso": suggested_slot_iso,
+        "capacity_proposal": capacity_proposal,
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
@@ -890,7 +1007,7 @@ async def approval_node(state: AgentState) -> AgentState:
 async def _execute_persist(
     state: AgentState,
 ) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
-    """执行确定性落库逻辑（支持普通创建、替换冲突、改期、并行、高权审批更新/取消、DAG 顺延与标红）。"""
+    """执行确定性落库逻辑（支持创建、替换冲突、改期、并行、高权审批、DAG 顺延、容量方案 A/B）。"""
     intent_dict = state.get("validated_intent")
     if not intent_dict:
         return None, "ignore", []
@@ -937,6 +1054,32 @@ async def _execute_persist(
                 if custom_start:
                     start_dt = datetime.fromisoformat(str(custom_start))
                     end_dt = start_dt + timedelta(minutes=payload.estimated_minutes)
+            elif decision == "capacity_plan_a":
+                proposal = state.get("capacity_proposal") or {}
+                for item in proposal.get("plan_a_defer_items") or []:
+                    target_ev = await event_repo.get_by_id(uuid.UUID(str(item["event_id"])))
+                    if target_ev is None:
+                        continue
+                    old_snap = build_event_snapshot(target_ev)
+                    deferred = await event_repo.update_event_fields(
+                        target_ev,
+                        {
+                            "start_time": datetime.fromisoformat(str(item["suggested_start_time"])),
+                            "end_time": datetime.fromisoformat(str(item["suggested_end_time"])),
+                            "reminder_sent_at": None,
+                        },
+                    )
+                    await ledger_repo.append_version(
+                        event=deferred,
+                        change_type="update",
+                        old_snapshot=old_snap,
+                        source_text=(
+                            f"容量超载方案 A：为「{payload.title}」释放带宽顺延至 "
+                            f"{item.get('suggested_date', '')}"
+                        ),
+                        actor="capacity-plan-a",
+                    )
+                    cascaded_events.append(_serialize_event(deferred))
 
             created = await event_repo.create_event(
                 title=payload.title,
@@ -1088,7 +1231,7 @@ async def persist_node(state: AgentState) -> AgentState:
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """最终回复节点：涵盖防重、剪枝、查询、记忆召回、跨设备巡检、审批、沟通草稿与 Trace 记录。"""
+    """最终回复节点：涵盖防重、剪枝、查询、周度分析/周报、记忆召回、跨设备巡检、审批与沟通草稿。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
@@ -1113,6 +1256,23 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "noise_chat":
         final_action = "noise_pruned"
         reply = "收到！已由前置路由识别为日常交流（0 Token 剪枝），有新日程或提醒随时发我。"
+    elif route_intent == "analytics_report":
+        analytics = state.get("analytics_payload") or {}
+        report = state.get("weekly_report_payload")
+        overloaded = int(analytics.get("overloaded_days_count") or 0)
+        cal = analytics.get("duration_calibration") or {}
+        if report:
+            reply = (
+                f"已为你汇总 {report.get('week_start')} ~ {report.get('week_end')} 周报草稿"
+                f"（已完成 {report.get('completed_count', 0)} 项 · 关联代码/文档证据 "
+                f"{report.get('evidence_count', 0)} 条），下方卡片支持一键复制："
+            )
+        else:
+            reply = (
+                f"已完成 {analytics.get('week_start')} ~ {analytics.get('week_end')} 个人容量与工时校准分析：\n"
+                f"- 超载天数：**{overloaded}** 天（每日带宽上限 {analytics.get('daily_capacity_minutes', 480)} 分钟）\n"
+                f"- 工时节奏建议：{cal.get('pacing_advice', '暂无样本')}"
+            )
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
@@ -1174,7 +1334,15 @@ async def reply_node(state: AgentState) -> AgentState:
             lines.append(f"- 时间：{time_range}")
         if saved.get("location"):
             lines.append(f"- 地点：{saved['location']}")
-        if cascaded:
+        if decision == "capacity_plan_a" and cascaded:
+            lines.append(
+                f"- 已按方案 A 自动顺延 {len(cascaded)} 项低优任务释放带宽："
+                + "、".join(f"《{c['title']}》" for c in cascaded)
+            )
+        elif decision == "capacity_plan_b":
+            ot = (state.get("capacity_proposal") or {}).get("overtime_hours", 0)
+            lines.append(f"- ⚠️ 已按方案 B 保留当日全部任务，预计需加班 {ot} 小时。")
+        elif cascaded:
             lines.append(
                 f"- 已联动处理 {len(cascaded)} 个下游依赖任务："
                 + "、".join(c["title"] for c in cascaded)
@@ -1187,11 +1355,16 @@ async def reply_node(state: AgentState) -> AgentState:
             "replace",
             "reschedule",
             "cascade_shift",
+            "capacity_plan_a",
         }:
             raw_start = saved.get("start_time")
             proposed_dt = datetime.fromisoformat(str(raw_start)) if raw_start else None
             audience = "导师/相关同事" if saved.get("authority_level") == "high" else "相关伙伴"
-            scenario = f"日程「{saved['title']}」发生变更（{decision or final_action}）"
+            if decision == "capacity_plan_a" and cascaded:
+                deferred_titles = "、".join(f"《{c['title']}》" for c in cascaded)
+                scenario = f"当日容量超载，按方案 A 顺延 {deferred_titles} 以保障「{saved['title']}」"
+            else:
+                scenario = f"日程「{saved['title']}」发生变更（{decision or final_action}）"
             draft_text = await generate_communication_draft(
                 audience=audience,
                 scenario=scenario,
@@ -1240,6 +1413,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("query_node", query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
     builder.add_node("device_probe_node", device_probe_node)
+    builder.add_node("analytics_node", analytics_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
     builder.add_node("guard_and_conflict_node", guard_and_conflict_node)
@@ -1261,12 +1435,14 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
             "query_node": "query_node",
             "knowledge_recall_node": "knowledge_recall_node",
             "device_probe_node": "device_probe_node",
+            "analytics_node": "analytics_node",
             "parse_node": "parse_node",
         },
     )
     builder.add_edge("query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
     builder.add_edge("device_probe_node", "reply_node")
+    builder.add_edge("analytics_node", "reply_node")
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
         "validate_node",

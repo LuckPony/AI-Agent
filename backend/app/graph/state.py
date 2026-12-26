@@ -14,17 +14,19 @@ class AgentState(TypedDict, total=False):
     content_hash: str
     reference_now_iso: str
 
-    # 入口防重、噪音剪枝、查询、知识召回与跨设备巡检路由
+    # 入口防重、噪音剪枝、查询、知识召回、跨设备巡检与周度分析/周报路由
     dedup_hit: bool
     dedup_hit_count: int
     existing_event: dict[str, Any] | None
-    route_intent: str  # noise_chat | query_schedule | recall_knowledge | device_probe | event_intent
+    route_intent: str  # noise_chat | query_schedule | recall_knowledge | device_probe | analytics_report | event_intent
     query_label: str
     query_results: list[dict[str, Any]]
     weekly_plan_payload: dict[str, Any] | None
     recalled_reflections: list[dict[str, Any]]
     recall_answer: str
     device_probe_payload: dict[str, Any] | None
+    analytics_payload: dict[str, Any] | None
+    weekly_report_payload: dict[str, Any] | None
     communication_draft: dict[str, str] | None
 
     # 解析与双层校验自纠环状态
@@ -37,7 +39,7 @@ class AgentState(TypedDict, total=False):
     max_retries: int
     parse_error: str | None
 
-    # Scope Guard 门禁 + 时间冲突 + DAG 阻塞 + 人工审批
+    # Scope Guard 门禁 + 时间冲突 + DAG 阻塞 + 容量超载 A/B 审批
     needs_approval: bool
     approval_payload: dict[str, Any] | None
     approval_decision: dict[str, Any] | None
@@ -45,6 +47,7 @@ class AgentState(TypedDict, total=False):
     target_event: dict[str, Any] | None
     blocked_downstream_events: list[dict[str, Any]]
     suggested_slot_iso: str | None
+    capacity_proposal: dict[str, Any] | None
 
     # 入库节点输出
     saved_event: dict[str, Any] | None
