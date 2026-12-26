@@ -1300,8 +1300,42 @@ async def persist_node(state: AgentState) -> AgentState:
     }
 
 
+def _format_local_hhmm(raw: Any) -> str:
+    if not raw:
+        return "全天"
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(get_local_tz())
+        return dt.strftime("%H:%M")
+    except Exception:
+        text = str(raw)
+        return text[11:16] if len(text) >= 16 else "全天"
+
+
+def _format_local_range(raw_start: Any, raw_end: Any = None) -> str:
+    if not raw_start:
+        return ""
+    try:
+        tz = get_local_tz()
+        start_dt = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00"))
+        if start_dt.tzinfo is not None:
+            start_dt = start_dt.astimezone(tz)
+        start_str = f"{start_dt.month}月{start_dt.day}日 {start_dt.strftime('%H:%M')}"
+        if not raw_end:
+            return start_str
+        end_dt = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
+        if end_dt.tzinfo is not None:
+            end_dt = end_dt.astimezone(tz)
+        if end_dt.date() == start_dt.date():
+            return f"{start_str} ~ {end_dt.strftime('%H:%M')}"
+        return f"{start_str} ~ {end_dt.month}月{end_dt.day}日 {end_dt.strftime('%H:%M')}"
+    except Exception:
+        return f"{raw_start} ~ {raw_end}" if raw_end else str(raw_start)
+
+
 async def reply_node(state: AgentState) -> AgentState:
-    """最终回复节点：涵盖防重、剪枝、查询、周度分析/周报、记忆召回、跨设备巡检、审批与沟通草稿。"""
+    """最终回复节点：面向用户输出自然亲民的中文回复，底层追踪指标继续完整写入 agent_traces。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
@@ -1310,22 +1344,21 @@ async def reply_node(state: AgentState) -> AgentState:
     saved = state.get("saved_event")
     cascaded = state.get("cascaded_events") or []
     intent = state.get("validated_intent") or {}
-    retry_count = int(state.get("retry_count") or 0)
     errors = state.get("validation_errors") or []
     final_action = state.get("final_action") or ("dedup_hit" if dedup_hit else "failed")
     decision = str((state.get("approval_decision") or {}).get("decision") or "")
     communication_draft: dict[str, str] | None = None
 
     if dedup_hit and existing:
-        hit_count = int(state.get("dedup_hit_count") or 2)
+        existing_time = _format_local_range(existing.get("start_time"), existing.get("end_time"))
         reply = (
-            f"检测到重复投递（SHA-256 防重命中第 {hit_count} 次），已自动拦截未重复建单（本次消耗 0 Token）。\n"
-            f"- 复用已有日程：**{existing['title']}**（v{existing.get('version', 1)}）"
-            + (f"\n- 时间：{existing['start_time']}" if existing.get("start_time") else "")
+            f"这条安排之前已经帮你记过啦，为你保留原有日程，避免重复创建：\n"
+            f"- 事项：**{existing['title']}**"
+            + (f"\n- 时间：{existing_time}" if existing_time else "")
         )
     elif route_intent == "noise_chat":
         final_action = "noise_pruned"
-        reply = "收到！已由前置路由识别为日常交流（0 Token 剪枝），有新日程或提醒随时发我。"
+        reply = "收到啦！有新的日程安排、提醒或想查的事，随时告诉我。"
     elif route_intent == "analytics_report":
         analytics = state.get("analytics_payload") or {}
         report = state.get("weekly_report_payload")
@@ -1333,92 +1366,93 @@ async def reply_node(state: AgentState) -> AgentState:
         cal = analytics.get("duration_calibration") or {}
         if report:
             reply = (
-                f"已为你汇总 {report.get('week_start')} ~ {report.get('week_end')} 周报草稿"
-                f"（已完成 {report.get('completed_count', 0)} 项 · 关联代码/文档证据 "
-                f"{report.get('evidence_count', 0)} 条），下方卡片支持一键复制："
+                f"已为你整理好 {report.get('week_start')} ~ {report.get('week_end')} 的周报草稿"
+                f"（本周已完成 {report.get('completed_count', 0)} 项 · 关联进展 "
+                f"{report.get('evidence_count', 0)} 条），可以直接点击下方复制："
             )
         else:
+            cap_hours = round(float(analytics.get("daily_capacity_minutes", 480)) / 60, 1)
             reply = (
-                f"已完成 {analytics.get('week_start')} ~ {analytics.get('week_end')} 个人容量与工时校准分析：\n"
-                f"- 超载天数：**{overloaded}** 天（每日带宽上限 {analytics.get('daily_capacity_minutes', 480)} 分钟）\n"
-                f"- 工时节奏建议：{cal.get('pacing_advice', '暂无样本')}"
+                f"为你整理了 {analytics.get('week_start')} ~ {analytics.get('week_end')} 的日程负荷分析：\n"
+                f"- 偏满天数：**{overloaded}** 天（每日建议上限 {cap_hours} 小时）\n"
+                f"- 节奏建议：{cal.get('pacing_advice', '样本还不多，继续记录几天后会越来越准')}"
             )
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
         if mode in {"launch", "launch_blocked"}:
-            reply = str(probe.get("message") or "已完成白名单校验。")
+            reply = str(probe.get("message") or "已完成操作检查。")
         else:
-            gpu = probe.get("gpu_summary") or "未获取到 GPU 状态"
+            gpu = probe.get("gpu_summary") or "暂未读取到显卡状态"
             procs = probe.get("active_processes") or []
-            reply = f"已通过 `device-probe-mcp` 完成只读设备巡检（0 Token）：\n- GPU：{gpu}\n- 活跃 Python/实验进程：{len(procs)} 个"
+            reply = (
+                f"已为你查看实验电脑最新状态：\n"
+                f"- 显卡状态：{gpu}\n"
+                f"- 运行中的实验进程：{len(procs)} 个"
+            )
             if probe.get("has_error"):
-                reply += f"\n- ⚠️ 实验日志检测到异常：{probe.get('error_summary', '')}"
+                reply += f"\n- ⚠️ 实验日志发现异常提醒：{probe.get('error_summary', '')}"
     elif route_intent == "recall_knowledge":
         final_action = "knowledge_recall"
         recalled = state.get("recalled_reflections") or []
         if not recalled:
             reply = (
-                "已通过 `knowledge-mcp` 检索历史复盘知识库（pgvector），暂未找到相关记录。"
-                "你可以在承诺账本中点击事项的「复盘」按钮录入感悟与遗留问题。"
+                "暂时还没有找到相关的历史复盘记录。"
+                "你可以在日程详情里点「记录复盘」，把每次总结和待跟进的问题存下来。"
             )
         else:
             reply = state.get("recall_answer") or _format_fallback_recall_answer(recalled)
     elif route_intent == "query_schedule":
         final_action = "query_schedule"
-        label = state.get("query_label") or "查询时段"
+        label = state.get("query_label") or "该时段"
         rows = state.get("query_results") or []
         if not rows:
-            reply = f"{label}目前暂无已排期日程（0 Token 直查 PostgreSQL），下方已为你展开当周计划图谱。"
+            reply = f"{label}目前还没有安排日程，你可以直接发我需要添加的事项，或查看本周计划。"
         else:
-            lines = [f"{label}共有 **{len(rows)}** 项日程："]
+            lines = [f"{label}共有 **{len(rows)}** 项安排："]
             for idx, r in enumerate(rows, 1):
-                t_str = str(r.get("start_time") or "")[11:16] or "全天"
-                loc = f" @ {r['location']}" if r.get("location") else ""
-                flag = " [阻塞]" if r.get("status") == "blocked" else ""
+                t_str = _format_local_hhmm(r.get("start_time"))
+                loc = f" · {r['location']}" if r.get("location") else ""
+                flag = "（待上游完成）" if r.get("status") == "blocked" else ""
                 lines.append(f"{idx}. `{t_str}` **{r['title']}**{loc}{flag}")
             reply = "\n".join(lines)
     elif final_action == "approval_rejected":
-        reply = "已按你的审批取消本次操作，原日程与承诺账本保持不变。"
+        reply = "好的，已取消这次调整，原来的日程安排保持不变。"
     elif not is_valid:
         final_action = "validation_failed"
-        err_text = "\n".join(f"- {e}" for e in errors)
+        reason_hint = errors[0] if errors else "时间或事项描述还不够完整"
         reply = (
-            f"经过 {retry_count} 轮 Schema 与语义自纠后，仍无法确认合法日程，已安全拦截（未写入脏数据）。\n"
-            f"校验未通过原因：\n{err_text}"
+            f"这条信息里的时间或事项还不太明确，我暂时没有帮你记下来。\n"
+            f"- 原因提示：{reason_hint}\n"
+            f"可以补充一下具体时间和事情名称，我马上帮你安排好。"
         )
     elif saved:
-        authority_map = {"high": "高权威", "medium": "常规", "low": "低优"}
+        authority_map = {"high": "重要", "medium": "常规", "low": "灵活"}
         auth_label = authority_map.get(saved.get("authority_level", "medium"), "常规")
-        ver = saved.get("version", 1)
         prefix_map = {
-            "update": "已更新日程并记入承诺账本",
-            "cancel": "已按审批取消日程并留痕",
+            "update": "已为你更新日程",
+            "cancel": "已帮你取消日程",
         }
-        prefix = prefix_map.get(final_action, "已为你记录日程")
-        lines = [f"{prefix}：**{saved['title']}**（{auth_label} · v{ver}）"]
-        if saved.get("start_time"):
-            time_range = saved["start_time"]
-            if saved.get("end_time"):
-                time_range += f" ~ {saved['end_time']}"
+        prefix = prefix_map.get(final_action, "已为你记下日程")
+        lines = [f"{prefix}：**{saved['title']}**（{auth_label}）"]
+        time_range = _format_local_range(saved.get("start_time"), saved.get("end_time"))
+        if time_range:
             lines.append(f"- 时间：{time_range}")
         if saved.get("location"):
             lines.append(f"- 地点：{saved['location']}")
         if decision == "capacity_plan_a" and cascaded:
             lines.append(
-                f"- 已按方案 A 自动顺延 {len(cascaded)} 项低优任务释放带宽："
+                f"- 已按方案 A 顺延 {len(cascaded)} 项低优先级事项为你腾出时间："
                 + "、".join(f"《{c['title']}》" for c in cascaded)
             )
         elif decision == "capacity_plan_b":
             ot = (state.get("capacity_proposal") or {}).get("overtime_hours", 0)
-            lines.append(f"- ⚠️ 已按方案 B 保留当日全部任务，预计需加班 {ot} 小时。")
+            lines.append(f"- ⚠️ 已按方案 B 保留当日全部安排，预计需要多投入约 {ot} 小时。")
         elif cascaded:
             lines.append(
-                f"- 已联动处理 {len(cascaded)} 个下游依赖任务："
+                f"- 已同步调整 {len(cascaded)} 个后续关联任务："
                 + "、".join(c["title"] for c in cascaded)
             )
-        if retry_count > 0:
-            lines.append(f"\n（本次经过 {retry_count} 轮 Schema 自动纠错后通过校验）")
         reply = "\n".join(lines)
 
         if final_action in {"update", "cancel"} or decision in {
@@ -1432,9 +1466,9 @@ async def reply_node(state: AgentState) -> AgentState:
             audience = "导师/相关同事" if saved.get("authority_level") == "high" else "相关伙伴"
             if decision == "capacity_plan_a" and cascaded:
                 deferred_titles = "、".join(f"《{c['title']}》" for c in cascaded)
-                scenario = f"当日容量超载，按方案 A 顺延 {deferred_titles} 以保障「{saved['title']}」"
+                scenario = f"当日安排较满，顺延 {deferred_titles} 以保障「{saved['title']}」"
             else:
-                scenario = f"日程「{saved['title']}」发生变更（{decision or final_action}）"
+                scenario = f"日程「{saved['title']}」有调整（{decision or final_action}）"
             draft_text = await generate_communication_draft(
                 audience=audience,
                 scenario=scenario,
@@ -1446,9 +1480,9 @@ async def reply_node(state: AgentState) -> AgentState:
         final_action = action
         reason = intent.get("reason")
         if action == "ignore":
-            reply = f"收到！本次未写入日程表。{f'（原因：{reason}）' if reason else ''}"
+            reply = f"收到啦，这条消息暂未加入日程。{f'（{reason}）' if reason else ''}"
         else:
-            reply = f"未在账本中找到标题匹配「{intent.get('title') or ''}」的既有日程，请确认事项名称。"
+            reply = f"暂时没有在日程里找到「{intent.get('title') or ''}」，你可以核对一下标题再告诉我。"
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
