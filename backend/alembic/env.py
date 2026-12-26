@@ -19,6 +19,7 @@ from app.models import (  # noqa: F401
     Event,
     EventDependency,
     EventReflection,
+    EventWorkspaceLink,
     PushSubscription,
     VoiceJob,
 )

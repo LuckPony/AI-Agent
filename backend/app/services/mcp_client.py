@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx2
@@ -10,10 +11,19 @@ from mcp.client.streamable_http import streamable_http_client
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.mcp_servers.calendar_ledger_mcp import handle_get_weekly_plan
+from app.mcp_servers.calendar_ledger_mcp import (
+    handle_get_event_ledger,
+    handle_get_weekly_plan,
+)
 from app.mcp_servers.knowledge_mcp import (
     handle_save_event_reflection,
     handle_search_reflections,
+)
+from app.mcp_servers.workspace_mcp import (
+    handle_fetch_github_commits,
+    handle_fetch_notion_pages,
+    handle_scan_local_docs,
+    handle_scan_local_git_commits,
 )
 
 logger = get_logger(__name__)
@@ -36,7 +46,7 @@ def _parse_mcp_tool_content(call_result: Any) -> Any:
 
 
 class MCPToolClient:
-    """统一 FastMCP Streamable HTTP 客户端：优先跨进程调用独立 MCP Server 并完整记录调用 Trace。"""
+    """统一 MCP 2.x Streamable HTTP 客户端：跨进程调用 3 组独立 MCP Server 并完整记录 Trace。"""
 
     async def _call_remote(
         self,
@@ -61,47 +71,88 @@ class MCPToolClient:
                 raise RuntimeError(f"MCP 工具 {tool_name} 返回错误：{result}")
             return _parse_mcp_tool_content(result)
 
+    async def _invoke_with_fallback(
+        self,
+        *,
+        server_name: str,
+        server_url: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        fallback_fn: Callable[[], Awaitable[dict[str, Any]]],
+        count_key: str = "items",
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        t0 = time.perf_counter()
+        transport = "streamable-http"
+        status = "ok"
+        data: dict[str, Any] = {}
+
+        try:
+            remote = await self._call_remote(
+                server_url=server_url,
+                tool_name=tool_name,
+                arguments=arguments,
+            )
+            data = remote if isinstance(remote, dict) else {"items": remote}
+        except Exception as exc:
+            if not settings.mcp_auto_fallback_local:
+                status = f"error:{exc}"
+                logger.warning("mcp_remote_failed", server=server_name, tool=tool_name, error=str(exc))
+            else:
+                transport = "inprocess-fallback"
+                try:
+                    data = await fallback_fn()
+                except Exception as inner_exc:
+                    status = f"error:{inner_exc}"
+                    logger.warning(
+                        "mcp_fallback_failed",
+                        server=server_name,
+                        tool=tool_name,
+                        error=str(inner_exc),
+                    )
+
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+        val = data.get(count_key)
+        result_count = len(val) if isinstance(val, list) else int(val or 0) if isinstance(val, int) else 0
+        trace_entry = {
+            "server": server_name,
+            "tool": tool_name,
+            "transport": transport,
+            "status": status,
+            "duration_ms": duration_ms,
+            "args": arguments,
+            "result_count": result_count,
+        }
+        return data, trace_entry
+
     async def get_weekly_plan(
         self,
         *,
         week_offset: int = 0,
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        t0 = time.perf_counter()
-        args = {"week_offset": week_offset}
-        transport = "streamable-http"
-        status = "ok"
-        data: dict[str, Any] | None = None
+        data, trace = await self._invoke_with_fallback(
+            server_name="calendar-ledger-mcp",
+            server_url=settings.mcp_calendar_url,
+            tool_name="get_weekly_plan",
+            arguments={"week_offset": week_offset},
+            fallback_fn=lambda: handle_get_weekly_plan(week_offset=week_offset),
+            count_key="total_events",
+        )
+        return (data if data else None), trace
 
-        try:
-            remote = await self._call_remote(
-                server_url=settings.mcp_calendar_url,
-                tool_name="get_weekly_plan",
-                arguments=args,
-            )
-            data = remote if isinstance(remote, dict) else None
-        except Exception as exc:
-            if not settings.mcp_auto_fallback_local:
-                status = f"error:{exc}"
-                logger.warning("mcp_calendar_remote_failed", error=str(exc))
-            else:
-                transport = "inprocess-fallback"
-                try:
-                    data = await handle_get_weekly_plan(week_offset=week_offset)
-                except Exception as inner_exc:
-                    status = f"error:{inner_exc}"
-                    logger.warning("mcp_calendar_fallback_failed", error=str(inner_exc))
-
-        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
-        trace_entry = {
-            "server": "calendar-ledger-mcp",
-            "tool": "get_weekly_plan",
-            "transport": transport,
-            "status": status,
-            "duration_ms": duration_ms,
-            "args": args,
-            "result_count": int(data.get("total_events", 0)) if isinstance(data, dict) else 0,
-        }
-        return data, trace_entry
+    async def get_event_ledger(
+        self,
+        *,
+        event_id: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        data, trace = await self._invoke_with_fallback(
+            server_name="calendar-ledger-mcp",
+            server_url=settings.mcp_calendar_url,
+            tool_name="get_event_ledger",
+            arguments={"event_id": event_id},
+            fallback_fn=lambda: handle_get_event_ledger(event_id=event_id),
+            count_key="versions",
+        )
+        return list(data.get("versions") or []), trace
 
     async def search_reflections(
         self,
@@ -112,7 +163,6 @@ class MCPToolClient:
         days_back: int = 90,
         top_k: int = 3,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        t0 = time.perf_counter()
         args: dict[str, Any] = {
             "query": query,
             "days_back": days_back,
@@ -123,50 +173,21 @@ class MCPToolClient:
         if category:
             args["category"] = category
 
-        transport = "streamable-http"
-        status = "ok"
-        items: list[dict[str, Any]] = []
-
-        try:
-            remote = await self._call_remote(
-                server_url=settings.mcp_knowledge_url,
-                tool_name="search_reflections",
-                arguments=args,
-            )
-            if isinstance(remote, dict) and isinstance(remote.get("items"), list):
-                items = remote["items"]
-            elif isinstance(remote, list):
-                items = remote
-        except Exception as exc:
-            if not settings.mcp_auto_fallback_local:
-                status = f"error:{exc}"
-                logger.warning("mcp_knowledge_remote_failed", error=str(exc))
-            else:
-                transport = "inprocess-fallback"
-                try:
-                    local_res = await handle_search_reflections(
-                        query=query,
-                        event_id=event_id,
-                        category=category,
-                        days_back=days_back,
-                        top_k=top_k,
-                    )
-                    items = list(local_res.get("items") or [])
-                except Exception as inner_exc:
-                    status = f"error:{inner_exc}"
-                    logger.warning("mcp_knowledge_fallback_failed", error=str(inner_exc))
-
-        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
-        trace_entry = {
-            "server": "knowledge-mcp",
-            "tool": "search_reflections",
-            "transport": transport,
-            "status": status,
-            "duration_ms": duration_ms,
-            "args": {"query": query[:80], "top_k": top_k, "days_back": days_back},
-            "result_count": len(items),
-        }
-        return items, trace_entry
+        data, trace = await self._invoke_with_fallback(
+            server_name="knowledge-mcp",
+            server_url=settings.mcp_knowledge_url,
+            tool_name="search_reflections",
+            arguments=args,
+            fallback_fn=lambda: handle_search_reflections(
+                query=query,
+                event_id=event_id,
+                category=category,
+                days_back=days_back,
+                top_k=top_k,
+            ),
+            count_key="items",
+        )
+        return list(data.get("items") or []), trace
 
     async def save_reflection(
         self,
@@ -223,6 +244,71 @@ class MCPToolClient:
             "result_count": 1 if result else 0,
         }
         return result, trace_entry
+
+    async def fetch_github_commits(
+        self,
+        *,
+        repo: str = "",
+        since_days: int = 7,
+        max_items: int = 15,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="workspace-mcp",
+            server_url=settings.mcp_workspace_url,
+            tool_name="fetch_github_commits",
+            arguments={"repo": repo, "since_days": since_days, "max_items": max_items},
+            fallback_fn=lambda: handle_fetch_github_commits(
+                repo=repo, since_days=since_days, max_items=max_items
+            ),
+            count_key="items",
+        )
+
+    async def scan_local_git_commits(
+        self,
+        *,
+        since_days: int = 7,
+        max_items: int = 15,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="workspace-mcp",
+            server_url=settings.mcp_workspace_url,
+            tool_name="scan_local_git_commits",
+            arguments={"since_days": since_days, "max_items": max_items},
+            fallback_fn=lambda: handle_scan_local_git_commits(
+                since_days=since_days, max_items=max_items
+            ),
+            count_key="items",
+        )
+
+    async def fetch_notion_pages(
+        self,
+        *,
+        query: str = "",
+        max_items: int = 10,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="workspace-mcp",
+            server_url=settings.mcp_workspace_url,
+            tool_name="fetch_notion_pages",
+            arguments={"query": query, "max_items": max_items},
+            fallback_fn=lambda: handle_fetch_notion_pages(query=query, max_items=max_items),
+            count_key="items",
+        )
+
+    async def scan_local_docs(
+        self,
+        *,
+        since_days: int = 7,
+        max_items: int = 10,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="workspace-mcp",
+            server_url=settings.mcp_workspace_url,
+            tool_name="scan_local_docs",
+            arguments={"since_days": since_days, "max_items": max_items},
+            fallback_fn=lambda: handle_scan_local_docs(since_days=since_days, max_items=max_items),
+            count_key="items",
+        )
 
 
 mcp_client = MCPToolClient()

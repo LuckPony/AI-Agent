@@ -5,7 +5,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import asc, desc, func, select, text
+from sqlalchemy import asc, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event import Event, EventDependency
@@ -292,6 +292,31 @@ class EventRepository:
 
     async def mark_reminder_sent(self, event: Event, sent_at: datetime) -> None:
         event.reminder_sent_at = sent_at
+        await self._session.commit()
+
+    async def list_upcoming_for_briefing(
+        self,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> list[Event]:
+        """筛选未来 30~60 分钟内即将开始的重要日程（高权威或硬 DDL），且尚未发送会前作战简报。"""
+        stmt = (
+            select(Event)
+            .where(
+                Event.status.notin_(["cancelled", "done"]),
+                Event.start_time.is_not(None),
+                Event.start_time >= window_start,
+                Event.start_time <= window_end,
+                Event.briefing_sent_at.is_(None),
+                or_(Event.authority_level == "high", Event.is_hard_ddl.is_(True)),
+            )
+            .order_by(asc(Event.start_time))
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def mark_briefing_sent(self, event: Event, sent_at: datetime) -> None:
+        event.briefing_sent_at = sent_at
         await self._session.commit()
 
     async def list_today_unfinished(
