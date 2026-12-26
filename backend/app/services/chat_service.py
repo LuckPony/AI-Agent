@@ -33,6 +33,9 @@ async def _drive_graph_stream(
     saved_event: dict[str, Any] | None = None
     weekly_plan_payload: dict[str, Any] | None = None
     recalled_reflections: list[dict[str, Any]] = []
+    device_probe_payload: dict[str, Any] | None = None
+    analytics_payload: dict[str, Any] | None = None
+    weekly_report_payload: dict[str, Any] | None = None
     communication_draft: dict[str, str] | None = None
     parse_error: str | None = None
     interrupted_payload: dict[str, Any] | None = None
@@ -72,6 +75,13 @@ async def _drive_graph_stream(
                     metrics["dedup_hit"] = bool(node_output.get("dedup_hit"))
                 elif node_name == "query_node":
                     weekly_plan_payload = node_output.get("weekly_plan_payload")
+                elif node_name == "device_probe_node":
+                    probe = node_output.get("device_probe_payload")
+                    if isinstance(probe, dict) and probe.get("mode") == "probe":
+                        device_probe_payload = probe
+                elif node_name == "analytics_node":
+                    analytics_payload = node_output.get("analytics_payload")
+                    weekly_report_payload = node_output.get("weekly_report_payload")
                 elif node_name == "knowledge_recall_node":
                     recalled_reflections = list(node_output.get("recalled_reflections") or [])
                     metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
@@ -145,6 +155,15 @@ async def _drive_graph_stream(
 
         if recalled_reflections:
             yield format_sse("knowledge_recalled", {"items": recalled_reflections})
+
+        if device_probe_payload is not None:
+            yield format_sse("device_probe", {"probe": device_probe_payload})
+
+        if analytics_payload is not None:
+            yield format_sse("analytics_card", {"analytics": analytics_payload})
+
+        if weekly_report_payload is not None:
+            yield format_sse("weekly_report_card", {"report": weekly_report_payload})
 
         if communication_draft is not None:
             yield format_sse("communication_draft", communication_draft)
