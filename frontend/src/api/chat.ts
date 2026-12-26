@@ -2,8 +2,10 @@ import { apiFetch } from "./client";
 import type {
   AgentTraceRecord,
   ApprovalDecision,
+  BriefingCardPayload,
   CalendarSubscribeInfo,
   CommunicationDraft,
+  EventEvidenceLinkRecord,
   EventRecord,
   KnowledgeRecallItem,
   LedgerHistoryResponse,
@@ -16,6 +18,8 @@ import type {
   TokenResponse,
   VoiceJobRecord,
   WeeklyPlanResponse,
+  WorkspaceEvidenceFeedResponse,
+  WorkspaceEvidenceItem,
 } from "../types";
 
 export async function login(username: string, password: string): Promise<TokenResponse> {
@@ -169,6 +173,64 @@ export async function fetchVoiceJob(jobId: string): Promise<VoiceJobRecord> {
   const res = await apiFetch(`/api/voice/jobs/${jobId}`);
   if (!res.ok) {
     throw new Error(`查询语音任务状态失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchWorkspaceEvidence(
+  sinceDays = 7
+): Promise<WorkspaceEvidenceFeedResponse> {
+  const res = await apiFetch(`/api/workspace/evidence?since_days=${sinceDays}`);
+  if (!res.ok) {
+    throw new Error(`拉取工作区 Commit/文档失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function linkWorkspaceEvidence(
+  eventId: string,
+  item: WorkspaceEvidenceItem
+): Promise<EventEvidenceLinkRecord> {
+  const res = await apiFetch(`/api/events/${eventId}/evidence/link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: item.source,
+      ref_id: item.ref_id,
+      title: item.title,
+      summary: item.summary,
+      url: item.url,
+      updated_at: item.updated_at,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "关联失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchEventEvidence(
+  eventId: string
+): Promise<EventEvidenceLinkRecord[]> {
+  const res = await apiFetch(`/api/events/${eventId}/evidence`);
+  if (!res.ok) {
+    throw new Error(`加载已关联证据失败: HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return data.links ?? [];
+}
+
+export async function triggerEventBriefing(
+  eventId: string,
+  push = false
+): Promise<BriefingCardPayload> {
+  const res = await apiFetch(`/api/events/${eventId}/briefing?push=${push}`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "生成会前简报失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
   }
   return res.json();
 }
@@ -374,6 +436,7 @@ export async function subscribeNotifications(
         eventName === "reminder" ||
         eventName === "rollover" ||
         eventName === "voice_transcribed" ||
+        eventName === "briefing" ||
         eventName === "notification"
       ) {
         onServerPush?.({

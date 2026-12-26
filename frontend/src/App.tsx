@@ -6,6 +6,7 @@ import {
   Calendar,
   CalendarDays,
   Clock,
+  FileCode2,
   History,
   ImagePlus,
   Loader2,
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Volume2,
   Wifi,
   WifiOff,
   X,
@@ -35,10 +37,12 @@ import {
   resumeApprovalStream,
   streamChat,
   subscribeNotifications,
+  triggerEventBriefing,
   undoEventVersion,
   uploadVoiceNote,
 } from "./api/chat";
 import { ApprovalCard } from "./components/ApprovalCard";
+import { BriefingCard } from "./components/BriefingCard";
 import { DebugDrawer } from "./components/DebugDrawer";
 import { DraftCopyBox } from "./components/DraftCopyBox";
 import { KnowledgeRecallCard } from "./components/KnowledgeRecallCard";
@@ -46,9 +50,11 @@ import { LoginView } from "./components/LoginView";
 import { ReflectionModal } from "./components/ReflectionModal";
 import { RolloverCard } from "./components/RolloverCard";
 import { WeeklyPlanCard } from "./components/WeeklyPlanCard";
+import { WorkspaceEvidenceModal } from "./components/WorkspaceEvidenceModal";
 import { useAppStore } from "./store/useAppStore";
 import type {
   ApprovalDecision,
+  BriefingCardPayload,
   EventRecord,
   LedgerHistoryResponse,
   PendingApproval,
@@ -110,9 +116,15 @@ export default function App() {
   const [isSending, setIsSending] = useState(false);
 
   const [isRecording, setIsRecording] = useState(false);
-  const [voiceUploading, setVoiceUploading] = useState(false);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const recordStartRef = useRef<number>(0);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const voiceJobToMsgRef = useRef<Map<string, string>>(new Map());
+  const pendingVoiceResultsRef = useRef<
+    Map<string, { status: string; transcript: string; errorMessage: string }>
+  >(new Map());
 
   const [activeLedger, setActiveLedger] = useState<LedgerHistoryResponse | null>(null);
   const [ledgerBusy, setLedgerBusy] = useState(false);
@@ -121,6 +133,8 @@ export default function App() {
 
   const [reflectTarget, setReflectTarget] = useState<EventRecord | null>(null);
   const [reflectBusy, setReflectBusy] = useState(false);
+  const [evidenceTarget, setEvidenceTarget] = useState<EventRecord | null>(null);
+  const [briefingBusyId, setBriefingBusyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +155,119 @@ export default function App() {
     enabled: Boolean(token) && showDebugDrawer,
   });
 
+  const dispatchAssistantTurn = async (textToSend: string, imageFile: File | null) => {
+    const assistantMsgId = crypto.randomUUID();
+    addMessage({
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      activeNode: "dedup_node",
+      isStreaming: true,
+    });
+    setIsSending(true);
+
+    try {
+      await streamChat(textToSend, imageFile, {
+        onNode: (node) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, activeNode: node }));
+        },
+        onDelta: (chunk) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            content: m.content + chunk,
+          }));
+        },
+        onEventCreated: (event) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+        },
+        onWeeklyPlan: (plan) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan }));
+        },
+        onKnowledgeRecalled: (items) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, recalledKnowledge: items }));
+        },
+        onCommunicationDraft: (draft) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
+        },
+        onApprovalRequired: (approval) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            content:
+              m.content || "流程已安全挂起（PostgreSQL Checkpointer），请确认下方审批卡：",
+            pendingApproval: approval,
+          }));
+        },
+        onDone: ({ metrics }) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            metrics,
+          }));
+          queryClient.invalidateQueries({ queryKey: ["traces"] });
+        },
+        onError: (errMsg) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            error: errMsg,
+            content: m.content || `执行出错：${errMsg}`,
+          }));
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络请求失败";
+      updateMessage(assistantMsgId, (m) => ({
+        ...m,
+        activeNode: null,
+        isStreaming: false,
+        error: msg,
+        content: `请求失败：${msg}`,
+      }));
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const applyVoiceTranscriptRef = useRef<
+    (jobId: string, status: string, transcript: string, errorMessage: string) => void
+  >(() => {});
+
+  applyVoiceTranscriptRef.current = (jobId, status, transcript, errorMessage) => {
+    const msgId = voiceJobToMsgRef.current.get(jobId);
+    if (!msgId) {
+      pendingVoiceResultsRef.current.set(jobId, { status, transcript, errorMessage });
+      return;
+    }
+    voiceJobToMsgRef.current.delete(jobId);
+
+    if (status === "completed" && transcript) {
+      updateMessage(msgId, (m) => ({
+        ...m,
+        content: transcript,
+        voiceNote: m.voiceNote
+          ? { ...m.voiceNote, status: "done", transcript }
+          : null,
+      }));
+      void dispatchAssistantTurn(transcript, null);
+    } else {
+      updateMessage(msgId, (m) => ({
+        ...m,
+        voiceNote: m.voiceNote
+          ? {
+              ...m.voiceNote,
+              status: "failed",
+              error: errorMessage || "语音识别失败，请重试",
+            }
+          : null,
+      }));
+    }
+  };
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
@@ -157,22 +284,21 @@ export default function App() {
           content: `🌙 ${notif.title}\n${notif.body}`,
           rolloverCard: rolloverPayload,
         });
+      } else if (notif.event_type === "briefing" && notif.payload) {
+        const briefingPayload = notif.payload as unknown as BriefingCardPayload;
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `📋 ${notif.title}`,
+          briefingCard: briefingPayload,
+        });
       } else if (notif.event_type === "voice_transcribed" && notif.payload) {
+        const jobId = String(notif.payload.job_id ?? "");
         const status = String(notif.payload.status ?? "");
-        const transcript = String(notif.payload.transcript ?? "");
-        if (status === "completed" && transcript) {
-          setInputText(transcript);
-          addMessage({
-            id: crypto.randomUUID(),
-            role: "assistant",
-            content: `🎙️ 语音已通过 ARQ 异步转写完成，并自动填入下方输入框（确认无误后回车发送即可）：\n「${transcript}」`,
-          });
-        } else {
-          addMessage({
-            id: crypto.randomUUID(),
-            role: "assistant",
-            content: `🎙️ ${notif.title}：${notif.body}`,
-          });
+        const transcript = String(notif.payload.transcript ?? "").trim();
+        const errorMessage = String(notif.payload.error_message ?? notif.body ?? "");
+        if (jobId) {
+          applyVoiceTranscriptRef.current(jobId, status, transcript, errorMessage);
         }
       } else {
         addMessage({
@@ -203,9 +329,26 @@ export default function App() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handleToggleVoiceRecord = async () => {
-    if (voiceUploading) return;
+  const handlePlayVoice = (msgId: string, audioUrl?: string) => {
+    if (!audioUrl) return;
+    if (playingVoiceId === msgId && audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      setPlayingVoiceId(null);
+      return;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+    }
+    const audio = new Audio(audioUrl);
+    audioPlayerRef.current = audio;
+    setPlayingVoiceId(msgId);
+    audio.onended = () => setPlayingVoiceId(null);
+    audio.onerror = () => setPlayingVoiceId(null);
+    void audio.play().catch(() => setPlayingVoiceId(null));
+  };
 
+  const handleToggleVoiceRecord = async () => {
     if (isRecording && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
@@ -221,6 +364,7 @@ export default function App() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
+      recordStartRef.current = Date.now();
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) {
@@ -235,18 +379,50 @@ export default function App() {
         });
         if (audioBlob.size === 0) return;
 
-        setVoiceUploading(true);
+        const durationSeconds = Math.max(
+          1,
+          Math.round((Date.now() - recordStartRef.current) / 1000)
+        );
+        const audioUrl = URL.createObjectURL(audioBlob);
+        const voiceMsgId = crypto.randomUUID();
+
+        // 微信风语音消息气泡：仅展示秒数语音条 + 简洁“处理中...”，隐藏所有后台队列细节
+        addMessage({
+          id: voiceMsgId,
+          role: "user",
+          content: "",
+          voiceNote: {
+            durationSeconds,
+            audioUrl,
+            status: "processing",
+          },
+        });
+
         try {
           const job = await uploadVoiceNote(audioBlob, "voice.webm", "chat");
-          addMessage({
-            id: crypto.randomUUID(),
-            role: "assistant",
-            content: `🎙️ 语音已存入 MinIO 并投递至异步转写队列（${job.dispatch_mode ?? "arq"} · 任务 ${job.id.slice(0, 8)}），完成后将通过 SSE 自动回填输入框。`,
-          });
+          voiceJobToMsgRef.current.set(job.id, voiceMsgId);
+          updateMessage(voiceMsgId, (m) => ({
+            ...m,
+            voiceNote: m.voiceNote ? { ...m.voiceNote, jobId: job.id } : null,
+          }));
+          const earlyResult = pendingVoiceResultsRef.current.get(job.id);
+          if (earlyResult) {
+            pendingVoiceResultsRef.current.delete(job.id);
+            applyVoiceTranscriptRef.current(
+              job.id,
+              earlyResult.status,
+              earlyResult.transcript,
+              earlyResult.errorMessage
+            );
+          }
         } catch (err) {
-          alert(err instanceof Error ? err.message : "语音上传失败");
-        } finally {
-          setVoiceUploading(false);
+          const msg = err instanceof Error ? err.message : "语音上传失败";
+          updateMessage(voiceMsgId, (m) => ({
+            ...m,
+            voiceNote: m.voiceNote
+              ? { ...m.voiceNote, status: "failed", error: msg }
+              : null,
+          }));
         }
       };
 
@@ -286,10 +462,7 @@ export default function App() {
   const handleSwitchWeekInCard = async (msgId: string, newOffset: number) => {
     try {
       const plan = await fetchWeeklyPlan(newOffset);
-      updateMessage(msgId, (m) => ({
-        ...m,
-        weeklyPlan: plan,
-      }));
+      updateMessage(msgId, (m) => ({ ...m, weeklyPlan: plan }));
     } catch (err) {
       alert(err instanceof Error ? err.message : "切换周计划失败");
     }
@@ -330,6 +503,24 @@ export default function App() {
     }
   };
 
+  const handleTriggerBriefing = async (ev: EventRecord) => {
+    setBriefingBusyId(ev.id);
+    try {
+      const briefing = await triggerEventBriefing(ev.id, false);
+      setShowEventsDrawer(false);
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已为你汇总「${ev.title}」的会前作战简报（融合复盘记忆 + 工作区 Commit/文档 + 账本轨迹）：`,
+        briefingCard: briefing,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "生成会前简报失败");
+    } finally {
+      setBriefingBusyId(null);
+    }
+  };
+
   const handleSubmitReflection = async (payload: {
     summary: string;
     open_issues: string[];
@@ -346,7 +537,7 @@ export default function App() {
       addMessage({
         id: crypto.randomUUID(),
         role: "assistant",
-        content: `已通过 knowledge-mcp 将「${title}」的复盘感悟与实际耗时（${payload.actual_minutes ?? "未填"}m）写入 pgvector 知识库。下次提问相关内容时即可自动语义召回！`,
+        content: `已将「${title}」的复盘感悟与实际耗时（${payload.actual_minutes ?? "未填"}m）存入知识库，后续提问或会前简报将自动召回。`,
       });
     } catch (err) {
       alert(err instanceof Error ? err.message : "保存复盘失败");
@@ -503,96 +694,22 @@ export default function App() {
     const trimmed = inputText.trim();
     if ((!trimmed && !selectedImage) || isSending) return;
 
-    const userMsgId = crypto.randomUUID();
-    const assistantMsgId = crypto.randomUUID();
     const currentFile = selectedImage;
     const currentPreview = imagePreview;
 
     addMessage({
-      id: userMsgId,
+      id: crypto.randomUUID(),
       role: "user",
       content: trimmed || "（发送了一张图片）",
       imagePreviewUrl: currentPreview ?? undefined,
-    });
-    addMessage({
-      id: assistantMsgId,
-      role: "assistant",
-      content: "",
-      activeNode: "dedup_node",
-      isStreaming: true,
     });
 
     setInputText("");
     setSelectedImage(null);
     setImagePreview(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
-    setIsSending(true);
 
-    try {
-      await streamChat(trimmed, currentFile, {
-        onNode: (node) => {
-          updateMessage(assistantMsgId, (m) => ({ ...m, activeNode: node }));
-        },
-        onDelta: (chunk) => {
-          updateMessage(assistantMsgId, (m) => ({
-            ...m,
-            content: m.content + chunk,
-          }));
-        },
-        onEventCreated: (event) => {
-          updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
-        },
-        onWeeklyPlan: (plan) => {
-          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan }));
-        },
-        onKnowledgeRecalled: (items) => {
-          updateMessage(assistantMsgId, (m) => ({ ...m, recalledKnowledge: items }));
-        },
-        onCommunicationDraft: (draft) => {
-          updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
-        },
-        onApprovalRequired: (approval) => {
-          updateMessage(assistantMsgId, (m) => ({
-            ...m,
-            activeNode: null,
-            isStreaming: false,
-            content:
-              m.content || "流程已安全挂起（PostgreSQL Checkpointer），请确认下方审批卡：",
-            pendingApproval: approval,
-          }));
-        },
-        onDone: ({ metrics }) => {
-          updateMessage(assistantMsgId, (m) => ({
-            ...m,
-            activeNode: null,
-            isStreaming: false,
-            metrics,
-          }));
-          queryClient.invalidateQueries({ queryKey: ["traces"] });
-        },
-        onError: (errMsg) => {
-          updateMessage(assistantMsgId, (m) => ({
-            ...m,
-            activeNode: null,
-            isStreaming: false,
-            error: errMsg,
-            content: m.content || `执行出错：${errMsg}`,
-          }));
-        },
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "网络请求失败";
-      updateMessage(assistantMsgId, (m) => ({
-        ...m,
-        activeNode: null,
-        isStreaming: false,
-        error: msg,
-        content: `请求失败：${msg}`,
-      }));
-    } finally {
-      setIsSending(false);
-    }
+    await dispatchAssistantTurn(trimmed, currentFile);
   };
 
   return (
@@ -605,7 +722,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V3a · FastMCP + ARQ语音 + pgvector复盘记忆</span>
+              <span>V3b · workspace-mcp + 会前作战简报 + 微信风语音</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -678,6 +795,9 @@ export default function App() {
             ? AUTHORITY_BADGE[msg.eventCreated.authority_level] ?? AUTHORITY_BADGE.medium
             : null;
           const isWideCard = Boolean(msg.weeklyPlan);
+          const voice = msg.voiceNote;
+          const isPlaying = playingVoiceId === msg.id;
+
           return (
             <div
               key={msg.id}
@@ -685,148 +805,181 @@ export default function App() {
                 msg.role === "user" ? "justify-end" : "justify-start"
               }`}
             >
-              <div
-                className={`${
-                  isWideCard ? "w-full max-w-full" : "max-w-[85%]"
-                } rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                  msg.role === "user"
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-200/80 bg-white text-slate-800"
-                }`}
-              >
-                {msg.imagePreviewUrl && (
-                  <img
-                    src={msg.imagePreviewUrl}
-                    alt="上传预览"
-                    className="mb-2 max-h-52 rounded-xl object-cover"
-                  />
-                )}
+              {voice ? (
+                <div className="flex max-w-[82%] flex-col items-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handlePlayVoice(msg.id, voice.audioUrl)}
+                    style={{
+                      width: `${Math.min(220, 108 + voice.durationSeconds * 8)}px`,
+                    }}
+                    className="flex items-center justify-end gap-2 rounded-2xl bg-emerald-600 px-3.5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-700"
+                    title="点击播放语音"
+                  >
+                    <span className="text-xs">{voice.durationSeconds}&Prime;</span>
+                    <Volume2
+                      className={`h-4 w-4 ${isPlaying ? "animate-pulse" : ""}`}
+                    />
+                  </button>
 
-                {msg.activeNode && (
-                  <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    {NODE_LABELS[msg.activeNode] ?? msg.activeNode}
-                  </div>
-                )}
-
-                <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-
-                {/* V2a 交互式审批卡片 */}
-                {msg.pendingApproval && (
-                  <ApprovalCard
-                    approval={msg.pendingApproval}
-                    busy={approvalBusyId === msg.id}
-                    onDecide={(decision) =>
-                      handleApprovalDecision(msg.id, msg.pendingApproval!, decision)
-                    }
-                  />
-                )}
-
-                {/* V3 周日~周六可视化周计划图谱 */}
-                {msg.weeklyPlan && (
-                  <WeeklyPlanCard
-                    plan={msg.weeklyPlan}
-                    onChangeWeek={(offset) => handleSwitchWeekInCard(msg.id, offset)}
-                    onCompleteEvent={(eventId) =>
-                      handleCompleteFromWeekly(msg.id, msg.weeklyPlan!.week_offset, eventId)
-                    }
-                    onGenerateDraft={handleGenerateDraftForEvent}
-                    onCopyIcs={handleCopyIcs}
-                  />
-                )}
-
-                {/* V3a pgvector 历史复盘语义召回卡片 */}
-                {msg.recalledKnowledge && msg.recalledKnowledge.length > 0 && (
-                  <KnowledgeRecallCard items={msg.recalledKnowledge} />
-                )}
-
-                {/* V3 晚间结转轻提示卡片 */}
-                {msg.rolloverCard && (
-                  <RolloverCard
-                    date={msg.rolloverCard.date}
-                    events={msg.rolloverCard.events}
-                    busyId={rolloverBusyId}
-                    onAction={(eventId, action) =>
-                      handleRolloverAction(msg.id, eventId, action)
-                    }
-                  />
-                )}
-
-                {/* V3 建议沟通文案草稿框（仅起草绝不代发） */}
-                {msg.communicationDraft && (
-                  <DraftCopyBox
-                    audience={msg.communicationDraft.audience}
-                    draftText={msg.communicationDraft.draft_text}
-                  />
-                )}
-
-                {msg.eventCreated && (
-                  <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <span className="font-semibold text-blue-900">
-                        {msg.eventCreated.title}
+                  <div className="max-w-full rounded-xl border border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-700 shadow-sm">
+                    {voice.status === "processing" ? (
+                      <span className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        处理中...
                       </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {authBadge && (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${authBadge.cls}`}
-                          >
-                            {authBadge.label} · v{msg.eventCreated.version}
-                          </span>
-                        )}
-                        {msg.eventCreated.is_hard_ddl && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                            <ShieldAlert className="h-2.5 w-2.5" />
-                            硬DDL
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {msg.eventCreated.start_time && (
-                      <div className="mt-1 flex items-center gap-1 text-slate-600">
-                        <Clock className="h-3 w-3" />
-                        <span>
-                          {formatDateTime(msg.eventCreated.start_time)}
-                          {msg.eventCreated.end_time
-                            ? ` ~ ${formatDateTime(msg.eventCreated.end_time)}`
-                            : ""}
-                          {` · 预估 ${msg.eventCreated.estimated_minutes}m`}
-                        </span>
-                      </div>
-                    )}
-                    {msg.eventCreated.location && (
-                      <div className="mt-0.5 flex items-center gap-1 text-slate-600">
-                        <MapPin className="h-3 w-3" />
-                        <span>{msg.eventCreated.location}</span>
-                      </div>
-                    )}
-                    {msg.eventCreated.image_url && (
-                      <img
-                        src={msg.eventCreated.image_url}
-                        alt={msg.eventCreated.title}
-                        className="mt-2 max-h-36 rounded-lg object-cover"
-                      />
-                    )}
-                  </div>
-                )}
-
-                {msg.metrics && (
-                  <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
-                    {msg.metrics.dedup_hit ? (
-                      <span className="font-medium text-emerald-600">
-                        防重短路命中 · 0 Tokens
+                    ) : voice.status === "failed" ? (
+                      <span className="text-rose-600">
+                        {voice.error || "语音识别失败"}
                       </span>
                     ) : (
-                      <span>
-                        节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
-                        {msg.metrics.retry_count ?? 0} 轮 · MCP：
-                        {msg.metrics.mcp_calls?.length ?? 0} 次 · Tokens：
-                        {msg.metrics.total_tokens}
+                      <span className="whitespace-pre-wrap break-words">
+                        {voice.transcript}
                       </span>
                     )}
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div
+                  className={`${
+                    isWideCard ? "w-full max-w-full" : "max-w-[85%]"
+                  } rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                    msg.role === "user"
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200/80 bg-white text-slate-800"
+                  }`}
+                >
+                  {msg.imagePreviewUrl && (
+                    <img
+                      src={msg.imagePreviewUrl}
+                      alt="上传预览"
+                      className="mb-2 max-h-52 rounded-xl object-cover"
+                    />
+                  )}
+
+                  {msg.activeNode && (
+                    <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {NODE_LABELS[msg.activeNode] ?? msg.activeNode}
+                    </div>
+                  )}
+
+                  <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+
+                  {msg.pendingApproval && (
+                    <ApprovalCard
+                      approval={msg.pendingApproval}
+                      busy={approvalBusyId === msg.id}
+                      onDecide={(decision) =>
+                        handleApprovalDecision(msg.id, msg.pendingApproval!, decision)
+                      }
+                    />
+                  )}
+
+                  {msg.weeklyPlan && (
+                    <WeeklyPlanCard
+                      plan={msg.weeklyPlan}
+                      onChangeWeek={(offset) => handleSwitchWeekInCard(msg.id, offset)}
+                      onCompleteEvent={(eventId) =>
+                        handleCompleteFromWeekly(msg.id, msg.weeklyPlan!.week_offset, eventId)
+                      }
+                      onGenerateDraft={handleGenerateDraftForEvent}
+                      onCopyIcs={handleCopyIcs}
+                    />
+                  )}
+
+                  {msg.recalledKnowledge && msg.recalledKnowledge.length > 0 && (
+                    <KnowledgeRecallCard items={msg.recalledKnowledge} />
+                  )}
+
+                  {msg.briefingCard && <BriefingCard briefing={msg.briefingCard} />}
+
+                  {msg.rolloverCard && (
+                    <RolloverCard
+                      date={msg.rolloverCard.date}
+                      events={msg.rolloverCard.events}
+                      busyId={rolloverBusyId}
+                      onAction={(eventId, action) =>
+                        handleRolloverAction(msg.id, eventId, action)
+                      }
+                    />
+                  )}
+
+                  {msg.communicationDraft && (
+                    <DraftCopyBox
+                      audience={msg.communicationDraft.audience}
+                      draftText={msg.communicationDraft.draft_text}
+                    />
+                  )}
+
+                  {msg.eventCreated && (
+                    <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="font-semibold text-blue-900">
+                          {msg.eventCreated.title}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {authBadge && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${authBadge.cls}`}
+                            >
+                              {authBadge.label} · v{msg.eventCreated.version}
+                            </span>
+                          )}
+                          {msg.eventCreated.is_hard_ddl && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                              <ShieldAlert className="h-2.5 w-2.5" />
+                              硬DDL
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {msg.eventCreated.start_time && (
+                        <div className="mt-1 flex items-center gap-1 text-slate-600">
+                          <Clock className="h-3 w-3" />
+                          <span>
+                            {formatDateTime(msg.eventCreated.start_time)}
+                            {msg.eventCreated.end_time
+                              ? ` ~ ${formatDateTime(msg.eventCreated.end_time)}`
+                              : ""}
+                            {` · 预估 ${msg.eventCreated.estimated_minutes}m`}
+                          </span>
+                        </div>
+                      )}
+                      {msg.eventCreated.location && (
+                        <div className="mt-0.5 flex items-center gap-1 text-slate-600">
+                          <MapPin className="h-3 w-3" />
+                          <span>{msg.eventCreated.location}</span>
+                        </div>
+                      )}
+                      {msg.eventCreated.image_url && (
+                        <img
+                          src={msg.eventCreated.image_url}
+                          alt={msg.eventCreated.title}
+                          className="mt-2 max-h-36 rounded-lg object-cover"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {msg.metrics && (
+                    <div className="mt-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-400">
+                      {msg.metrics.dedup_hit ? (
+                        <span className="font-medium text-emerald-600">
+                          防重短路命中 · 0 Tokens
+                        </span>
+                      ) : (
+                        <span>
+                          节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
+                          {msg.metrics.retry_count ?? 0} 轮 · MCP：
+                          {msg.metrics.mcp_calls?.length ?? 0} 次 · Tokens：
+                          {msg.metrics.total_tokens}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -875,21 +1028,14 @@ export default function App() {
             <button
               type="button"
               onClick={handleToggleVoiceRecord}
-              disabled={voiceUploading}
               className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition ${
                 isRecording
                   ? "animate-pulse border-rose-400 bg-rose-600 text-white"
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
               }`}
-              title={isRecording ? "点击停止并上传异步转写" : "点击开始录音（ARQ 异步转写）"}
+              title={isRecording ? "点击结束录音并直接发送" : "点击录音"}
             >
-              {voiceUploading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : isRecording ? (
-                <Square className="h-4 w-4" />
-              ) : (
-                <Mic className="h-5 w-5" />
-              )}
+              {isRecording ? <Square className="h-4 w-4" /> : <Mic className="h-5 w-5" />}
             </button>
 
             <textarea
@@ -1019,6 +1165,27 @@ export default function App() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => setEvidenceTarget(ev)}
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                        >
+                          <FileCode2 className="h-3 w-3" />
+                          关联代码
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTriggerBriefing(ev)}
+                          disabled={briefingBusyId === ev.id}
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          {briefingBusyId === ev.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3 w-3" />
+                          )}
+                          会前简报
+                        </button>
+                        <button
+                          type="button"
                           onClick={() =>
                             isLedgerOpen
                               ? setActiveLedger(null)
@@ -1081,6 +1248,11 @@ export default function App() {
         busy={reflectBusy}
         onSubmit={handleSubmitReflection}
         onClose={() => setReflectTarget(null)}
+      />
+
+      <WorkspaceEvidenceModal
+        event={evidenceTarget}
+        onClose={() => setEvidenceTarget(null)}
       />
 
       <DebugDrawer

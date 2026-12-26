@@ -113,8 +113,65 @@ export interface VoiceJobRecord {
   updated_at: string;
 }
 
+export interface VoiceNoteMeta {
+  jobId?: string;
+  durationSeconds: number;
+  audioUrl?: string;
+  status: "processing" | "done" | "failed";
+  transcript?: string;
+  error?: string;
+}
+
+export interface WorkspaceEvidenceItem {
+  source: "github" | "local_git" | "notion" | "local_file" | string;
+  ref_id: string;
+  title: string;
+  summary: string;
+  url: string | null;
+  updated_at: string;
+  linked?: boolean;
+}
+
+export interface WorkspaceEvidenceFeedResponse {
+  items: WorkspaceEvidenceItem[];
+  mcp_calls: McpCallRecord[];
+  notes: string[];
+}
+
+export interface EventEvidenceLinkRecord {
+  id: string;
+  event_id: string;
+  source: string;
+  ref_id: string;
+  title: string;
+  summary: string;
+  url: string | null;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface BriefingCardPayload {
+  event_id: string;
+  event_title: string;
+  start_time: string | null;
+  location: string | null;
+  authority_level: string;
+  briefing_markdown: string;
+  previous_reflections: KnowledgeRecallItem[];
+  workspace_evidence: WorkspaceEvidenceItem[];
+  ledger_changes: Array<{
+    version: number;
+    change_type: string;
+    actor: string;
+    source_text?: string | null;
+    created_at?: string;
+  }>;
+  mcp_calls: McpCallRecord[];
+  generated_at: string;
+}
+
 export interface ServerPushNotification {
-  event_type: "reminder" | "rollover" | "voice_transcribed" | string;
+  event_type: "reminder" | "rollover" | "voice_transcribed" | "briefing" | string;
   title: string;
   body: string;
   payload?: Record<string, unknown>;
@@ -226,10 +283,12 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   imagePreviewUrl?: string;
+  voiceNote?: VoiceNoteMeta | null;
   activeNode?: string | null;
   eventCreated?: EventRecord | null;
   weeklyPlan?: WeeklyPlanResponse | null;
   recalledKnowledge?: KnowledgeRecallItem[] | null;
+  briefingCard?: BriefingCardPayload | null;
   rolloverCard?: RolloverPayload | null;
   communicationDraft?: CommunicationDraft | null;
   pendingApproval?: PendingApproval | null;
