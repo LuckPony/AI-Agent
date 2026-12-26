@@ -37,7 +37,7 @@ async def health_check() -> HealthResponse:
     overall_status = "ok" if (db_ok and redis_ok and storage_ok) else "degraded"
     return HealthResponse(
         status=overall_status,
-        stage="V3a-fastmcp-arq-voice-pgvector",
+        stage="V3b-workspace-mcp-pre-meeting-briefing",
         database="postgresql+asyncpg+pgvector",
         db_connected=db_ok,
         db_error=db_error,
