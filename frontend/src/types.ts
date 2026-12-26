@@ -34,6 +34,13 @@ export interface PairingCodeResponse {
   expires_at: string;
 }
 
+export interface GithubOAuthStartResponse {
+  oauth_configured: boolean;
+  authorize_url: string | null;
+  callback_url: string;
+  guide: string;
+}
+
 export interface EventRecord {
   id: string;
   title: string;
@@ -72,6 +79,19 @@ export interface WeeklyPlanResponse {
   total_estimated_minutes: number;
   days: WeeklyDayBucket[];
   unscheduled: EventRecord[];
+}
+
+export interface MonthlyDaySummary {
+  date: string;
+  event_count: number;
+  total_estimated_minutes: number;
+  has_high_authority: boolean;
+}
+
+export interface MonthlyCalendarResponse {
+  year: number;
+  month: number;
+  days: MonthlyDaySummary[];
 }
 
 export interface CalendarSubscribeInfo {

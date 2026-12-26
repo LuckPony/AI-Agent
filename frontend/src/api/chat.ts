@@ -11,8 +11,10 @@ import type {
   DeviceProbePayload,
   EventEvidenceLinkRecord,
   EventRecord,
+  GithubOAuthStartResponse,
   KnowledgeRecallItem,
   LedgerHistoryResponse,
+  MonthlyCalendarResponse,
   PairingCodeResponse,
   PendingApproval,
   ReflectionRecord,
@@ -31,6 +33,50 @@ import type {
   WorkspaceEvidenceItem,
 } from "../types";
 
+export function formatFriendlyHttpError(
+  status: number,
+  rawText: string,
+  fallback = "请求暂时没有成功，请稍后再试"
+): string {
+  const cleaned = rawText.trim();
+  const isHtml = /<html|<!doctype|<head|<body|<title/i.test(cleaned);
+
+  if (status === 502 || status === 503 || status === 504 || isHtml) {
+    return "服务正在启动或暂时繁忙，请稍等几秒后重试一下。";
+  }
+  if (status === 401) {
+    return "登录状态已失效，请重新登录。";
+  }
+  if (status === 403) {
+    return "当前账号暂不支持该操作。";
+  }
+  if (status >= 500) {
+    return "服务器处理时遇到了一点小问题，请稍后重试。";
+  }
+
+  if (cleaned) {
+    try {
+      const parsed = JSON.parse(cleaned) as { detail?: unknown; message?: unknown };
+      if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+        return parsed.detail.trim();
+      }
+      if (typeof parsed.message === "string" && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      if (cleaned.length <= 160) {
+        return cleaned;
+      }
+    }
+  }
+  return fallback;
+}
+
+async function readFriendlyError(res: Response, fallback: string): Promise<string> {
+  const text = await res.text().catch(() => "");
+  return formatFriendlyHttpError(res.status, text, fallback);
+}
+
 export async function login(username: string, password: string): Promise<TokenResponse> {
   const res = await fetch("/api/auth/login", {
     method: "POST",
@@ -39,8 +85,7 @@ export async function login(username: string, password: string): Promise<TokenRe
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "登录失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "登录失败，请检查账号或密码"));
   }
   return res.json();
 }
@@ -57,8 +102,7 @@ export async function register(
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "注册失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "注册失败，请稍后重试"));
   }
   return res.json();
 }
@@ -71,8 +115,7 @@ export async function exchangePairingCode(code: string): Promise<TokenResponse> 
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "配对链接无效或已过期" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "配对链接无效或已过期"));
   }
   return res.json();
 }
@@ -80,8 +123,7 @@ export async function exchangePairingCode(code: string): Promise<TokenResponse> 
 export async function fetchUserProfile(): Promise<UserProfileSettings> {
   const res = await apiFetch("/api/settings/profile");
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "加载个人配置失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载个人配置失败"));
   }
   return res.json();
 }
@@ -98,8 +140,7 @@ export async function updateUserProfile(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "保存偏好失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "保存偏好失败"));
   }
   return res.json();
 }
@@ -119,8 +160,7 @@ export async function upsertIntegration(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "保存绑定配置失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "保存绑定配置失败"));
   }
   return res.json();
 }
@@ -130,8 +170,7 @@ export async function deleteIntegration(provider: string): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "解除绑定失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "解除绑定失败"));
   }
 }
 
@@ -140,8 +179,15 @@ export async function createDesktopPairingCode(): Promise<PairingCodeResponse> {
     method: "POST",
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "生成配对链接失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "生成配对链接失败"));
+  }
+  return res.json();
+}
+
+export async function startGithubOAuth(): Promise<GithubOAuthStartResponse> {
+  const res = await apiFetch("/api/settings/oauth/github/start");
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "获取 GitHub 授权地址失败"));
   }
   return res.json();
 }
@@ -149,7 +195,7 @@ export async function createDesktopPairingCode(): Promise<PairingCodeResponse> {
 export async function fetchEvents(): Promise<EventRecord[]> {
   const res = await apiFetch("/api/events");
   if (!res.ok) {
-    throw new Error(`加载日程失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载日程失败"));
   }
   const data = await res.json();
   return data.events ?? [];
@@ -158,7 +204,18 @@ export async function fetchEvents(): Promise<EventRecord[]> {
 export async function fetchWeeklyPlan(weekOffset = 0): Promise<WeeklyPlanResponse> {
   const res = await apiFetch(`/api/schedule/weekly?week_offset=${weekOffset}`);
   if (!res.ok) {
-    throw new Error(`加载周计划失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载周计划失败"));
+  }
+  return res.json();
+}
+
+export async function fetchMonthlyCalendar(
+  year: number,
+  month: number
+): Promise<MonthlyCalendarResponse> {
+  const res = await apiFetch(`/api/schedule/monthly?year=${year}&month=${month}`);
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "加载月历数据失败"));
   }
   return res.json();
 }
@@ -168,8 +225,7 @@ export async function fetchWeeklyAnalytics(
 ): Promise<WeeklyAnalyticsResponse> {
   const res = await apiFetch(`/api/analytics/weekly?week_offset=${weekOffset}`);
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "加载周度容量与工时分析失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载负荷与工时分析失败"));
   }
   return res.json();
 }
@@ -181,8 +237,7 @@ export async function generateWeeklyReport(
     method: "POST",
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "生成周报草稿失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "生成周报草稿失败"));
   }
   return res.json();
 }
@@ -204,8 +259,7 @@ export async function applyCapacityPlanA(
     }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "执行方案 A 失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "执行方案 A 失败"));
   }
   return res.json();
 }
@@ -213,7 +267,7 @@ export async function applyCapacityPlanA(
 export async function fetchIcsSubscribeInfo(): Promise<CalendarSubscribeInfo> {
   const res = await apiFetch("/api/calendar/subscribe-info");
   if (!res.ok) {
-    throw new Error(`获取日历订阅链接失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "获取日历订阅链接失败"));
   }
   return res.json();
 }
@@ -221,7 +275,7 @@ export async function fetchIcsSubscribeInfo(): Promise<CalendarSubscribeInfo> {
 export async function fetchTodayRollover(): Promise<RolloverPayload> {
   const res = await apiFetch("/api/rollover/today");
   if (!res.ok) {
-    throw new Error(`加载今日未完成事项失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载今日未完成事项失败"));
   }
   return res.json();
 }
@@ -236,8 +290,7 @@ export async function applyRolloverAction(
     body: JSON.stringify({ event_id: eventId, action }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "结转操作失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "操作失败，请稍后再试"));
   }
   return res.json();
 }
@@ -254,8 +307,7 @@ export async function requestCommunicationDraft(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "生成沟通草稿失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "生成沟通草稿失败"));
   }
   return res.json();
 }
@@ -275,8 +327,7 @@ export async function createEventReflection(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "保存复盘失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "保存复盘失败"));
   }
   return res.json();
 }
@@ -284,7 +335,7 @@ export async function createEventReflection(
 export async function fetchEventReflections(eventId: string): Promise<ReflectionRecord[]> {
   const res = await apiFetch(`/api/events/${eventId}/reflections`);
   if (!res.ok) {
-    throw new Error(`加载复盘记录失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载复盘记录失败"));
   }
   const data = await res.json();
   return data.reflections ?? [];
@@ -300,7 +351,7 @@ export async function searchKnowledge(
     body: JSON.stringify({ query, top_k: topK }),
   });
   if (!res.ok) {
-    throw new Error(`检索复盘知识库失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "检索复盘记录失败"));
   }
   const data = await res.json();
   return data.items ?? [];
@@ -320,8 +371,7 @@ export async function uploadVoiceNote(
     body: formData,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "语音上传失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "语音上传失败，请稍后重试"));
   }
   return res.json();
 }
@@ -329,7 +379,7 @@ export async function uploadVoiceNote(
 export async function fetchVoiceJob(jobId: string): Promise<VoiceJobRecord> {
   const res = await apiFetch(`/api/voice/jobs/${jobId}`);
   if (!res.ok) {
-    throw new Error(`查询语音任务状态失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "查询语音转写状态失败"));
   }
   return res.json();
 }
@@ -339,7 +389,7 @@ export async function fetchWorkspaceEvidence(
 ): Promise<WorkspaceEvidenceFeedResponse> {
   const res = await apiFetch(`/api/workspace/evidence?since_days=${sinceDays}`);
   if (!res.ok) {
-    throw new Error(`拉取工作区 Commit/文档失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "拉取工作区进展失败"));
   }
   return res.json();
 }
@@ -361,8 +411,7 @@ export async function linkWorkspaceEvidence(
     }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "关联失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "关联失败"));
   }
   return res.json();
 }
@@ -372,7 +421,7 @@ export async function fetchEventEvidence(
 ): Promise<EventEvidenceLinkRecord[]> {
   const res = await apiFetch(`/api/events/${eventId}/evidence`);
   if (!res.ok) {
-    throw new Error(`加载已关联证据失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载已关联进展失败"));
   }
   const data = await res.json();
   return data.links ?? [];
@@ -386,8 +435,7 @@ export async function triggerEventBriefing(
     method: "POST",
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "生成会前简报失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "生成会前提醒失败"));
   }
   return res.json();
 }
@@ -396,8 +444,7 @@ export async function fetchDeviceProbe(logAlias?: string): Promise<DeviceProbePa
   const qs = logAlias ? `?log_alias=${encodeURIComponent(logAlias)}` : "";
   const res = await apiFetch(`/api/device/probe${qs}`);
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "跨设备巡检失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "未能连上实验电脑，请先检查设备是否已启动并完成绑定"));
   }
   return res.json();
 }
@@ -412,8 +459,7 @@ export async function launchWhitelistedApp(
     body: JSON.stringify({ app, reason }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "应用启动被拦截" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "未能打开远程协助应用"));
   }
   return res.json();
 }
@@ -428,8 +474,7 @@ export async function bindEventProbeAlias(
     body: JSON.stringify({ probe_log_alias: probeLogAlias }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "绑定日志别名失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "绑定日志别名失败"));
   }
   return res.json();
 }
@@ -437,7 +482,7 @@ export async function bindEventProbeAlias(
 export async function fetchEventLedger(eventId: string): Promise<LedgerHistoryResponse> {
   const res = await apiFetch(`/api/events/${eventId}/ledger`);
   if (!res.ok) {
-    throw new Error(`加载账本历史失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载历史记录失败"));
   }
   return res.json();
 }
@@ -452,8 +497,7 @@ export async function undoEventVersion(
     body: JSON.stringify(targetVersion ? { target_version: targetVersion } : {}),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "回滚失败" }));
-    throw new Error(err.detail ?? `HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "回滚失败"));
   }
   return res.json();
 }
@@ -461,7 +505,7 @@ export async function undoEventVersion(
 export async function fetchTraces(): Promise<AgentTraceRecord[]> {
   const res = await apiFetch("/api/traces?limit=30");
   if (!res.ok) {
-    throw new Error(`加载调试 Trace 失败: HTTP ${res.status}`);
+    throw new Error(await readFriendlyError(res, "加载调试记录失败"));
   }
   const data = await res.json();
   return data.traces ?? [];
@@ -472,7 +516,7 @@ async function consumeSseStream(
   onEvent: (eventName: string, payload: Record<string, unknown>) => void
 ): Promise<void> {
   if (!response.body) {
-    throw new Error("SSE 响应体为空");
+    throw new Error("连接响应异常，请重试");
   }
 
   const reader = response.body.getReader();
@@ -566,7 +610,9 @@ function dispatchStreamEvent(
       );
       break;
     case "error":
-      callbacks.onError?.(String(payload.message ?? "后端处理异常"));
+      callbacks.onError?.(
+        formatFriendlyHttpError(500, String(payload.message ?? ""), "处理遇到一点小问题，请稍后重试")
+      );
       break;
   }
 }
@@ -588,8 +634,8 @@ export async function streamChat(
   });
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => "请求失败");
-    throw new Error(errText || `HTTP ${response.status}`);
+    const raw = await response.text().catch(() => "");
+    throw new Error(formatFriendlyHttpError(response.status, raw, "发送失败，请稍后重试"));
   }
 
   await consumeSseStream(response, (eventName, payload) =>
@@ -614,8 +660,8 @@ export async function resumeApprovalStream(
   });
 
   if (!response.ok) {
-    const err = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
-    throw new Error(err.detail ?? `HTTP ${response.status}`);
+    const raw = await response.text().catch(() => "");
+    throw new Error(formatFriendlyHttpError(response.status, raw, "确认操作失败，请重试"));
   }
 
   await consumeSseStream(response, (eventName, payload) =>
