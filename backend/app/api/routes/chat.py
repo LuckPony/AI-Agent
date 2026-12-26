@@ -99,7 +99,7 @@ async def notifications_stream(
     request: Request,
     current_user: str = Depends(get_current_user),
 ) -> StreamingResponse:
-    """主动推送长连接：订阅 Redis PubSub，将提前 10 分钟提醒与晚间结转卡片实时推至 PWA。"""
+    """主动推送长连接：订阅 Redis PubSub，支持 Ctrl+C 优雅秒退与断连即时释放。"""
 
     async def event_generator() -> AsyncGenerator[str, None]:
         yield format_sse(
@@ -120,7 +120,7 @@ async def notifications_stream(
             logger.warning("notifications_pubsub_fallback", error=str(exc))
             pubsub = None
 
-        idle_seconds = 0
+        idle_ticks = 0
         try:
             while True:
                 if await request.is_disconnected():
@@ -129,7 +129,7 @@ async def notifications_stream(
                 if pubsub is not None:
                     msg = await pubsub.get_message(
                         ignore_subscribe_messages=True,
-                        timeout=1.0,
+                        timeout=0.5,
                     )
                     if msg and msg.get("type") == "message":
                         raw_data = msg.get("data")
@@ -137,28 +137,33 @@ async def notifications_stream(
                             parsed = json.loads(str(raw_data))
                             event_name = str(parsed.get("event_type") or "notification")
                             yield format_sse(event_name, parsed)
-                            idle_seconds = 0
+                            idle_ticks = 0
                             continue
                         except Exception as exc:
                             logger.warning("notifications_parse_error", error=str(exc))
-                    idle_seconds += 1
+                    idle_ticks += 1
                 else:
-                    await asyncio.sleep(1.0)
-                    idle_seconds += 1
+                    await asyncio.sleep(0.5)
+                    idle_ticks += 1
 
-                if idle_seconds >= 25:
+                if idle_ticks >= 50:
                     yield format_sse(
                         "heartbeat",
                         {"timestamp": datetime.now(UTC).isoformat()},
                     )
-                    idle_seconds = 0
+                    idle_ticks = 0
+        except asyncio.CancelledError:
+            return
         finally:
             if pubsub is not None:
                 try:
-                    await pubsub.unsubscribe(SSE_NOTIFICATION_CHANNEL)
-                    await pubsub.aclose()
-                except Exception as exc:
-                    logger.warning("notifications_pubsub_close_error", error=str(exc))
+                    await asyncio.wait_for(
+                        pubsub.unsubscribe(SSE_NOTIFICATION_CHANNEL),
+                        timeout=1.0,
+                    )
+                    await asyncio.wait_for(pubsub.aclose(), timeout=1.0)
+                except Exception:
+                    pass
 
     return StreamingResponse(
         event_generator(),

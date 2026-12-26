@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, chat, events, health, knowledge, schedule, traces, workspace
+from app.api.routes import auth, chat, device, events, health, knowledge, schedule, traces, workspace
 from app.core.checkpointer import close_checkpointer, init_checkpointer
 from app.core.config import settings
 from app.core.database import dispose_engine
@@ -22,7 +23,7 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    logger.info("app_starting", env=settings.app_env, stage="V3b-workspace-mcp-pre-meeting-briefing")
+    logger.info("app_starting", env=settings.app_env, stage="V3c-device-probe-mcp-enum-guard")
     try:
         await init_checkpointer()
     except Exception as exc:
@@ -38,15 +39,21 @@ async def lifespan(_: FastAPI):
         logger.warning("scheduler_init_warning", error=str(exc))
     yield
     stop_scheduler()
-    await close_checkpointer()
-    await close_redis()
-    await dispose_engine()
+    for name, coro in (
+        ("checkpointer", close_checkpointer()),
+        ("redis", close_redis()),
+        ("db_engine", dispose_engine()),
+    ):
+        try:
+            await asyncio.wait_for(coro, timeout=2.0)
+        except Exception as exc:
+            logger.warning("shutdown_cleanup_timeout", resource=name, error=str(exc))
     logger.info("app_stopped")
 
 
 app = FastAPI(
-    title="AI 首席幕僚与跨设备个人 Agent (V3b)",
-    version="0.6.0",
+    title="AI 首席幕僚与跨设备个人 Agent (V3c)",
+    version="0.7.0",
     lifespan=lifespan,
 )
 
@@ -88,3 +95,4 @@ app.include_router(traces.router)
 app.include_router(schedule.router)
 app.include_router(knowledge.router)
 app.include_router(workspace.router)
+app.include_router(device.router)

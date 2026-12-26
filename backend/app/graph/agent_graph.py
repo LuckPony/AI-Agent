@@ -44,7 +44,6 @@ logger = get_logger(__name__)
 
 MAX_SELF_CORRECTION_RETRIES = 3
 
-# 显式 JSON 键骨架（action 置首位），彻底根治 V1b 中模型漏写 action 的 5 次无谓自纠
 SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周历表，并**仅输出严格符合下方键结构的单个 JSON 对象**（禁止任何多余文字）：
 {calendar_table}
 
@@ -68,12 +67,14 @@ RECALL_SYSTEM_PROMPT = """你是用户的个人复盘记忆幕僚。
 2. 明确指出涉及的事件标题、核心感悟与尚未解决的遗留问题；
 3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
 
+_TRAILING_PUNCT_RE = re.compile(r"[？?！!。.,，、\s]+$")
+
 _QUERY_PATTERNS = re.compile(
-    r"(?:^(?:本周|这周|下周|上周|今天|明天|后天)?(?:周计划|计划表|日程表|日程|安排|计划)$"
-    r"|查日程|查计划"
-    r"|(?:查看|查一下|查查|看看|看下|列出|展示|显示|打开|帮我看|帮我查).{0,8}(?:周计划|计划表|日程表|日程|安排|计划|未完成)"
-    r"|(?:有什么|有啥|都有什么|都有啥|干啥|干什么|做什么)(?:.{0,6}(?:安排|计划|日程|事|任务|待办))?"
-    r"|未完成(?:事项|任务|日程)?)"
+    r"(?:^(?:我)?(?:本周|这周|下周|上周|今天|今日|明天|明日|后天)?(?:的)?(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项)(?:有哪些|是什么|吗|呢)?$"
+    r"|查日程|查计划|查安排|查待办"
+    r"|(?:查看|查一下|查查|看看|看下|列出|展示|显示|打开|帮我看|帮我查|告诉我|说一下).{0,10}(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项|未完成)"
+    r"|(?:有什么|有啥|都有什么|都有啥|有哪些|干啥|干什么|干嘛|做什么|要做啥|要做什么|要干啥|要干什么|要干嘛|还有什么|还有啥)(?:.{0,6}(?:安排|计划|日程|事|任务|待办|事项))?"
+    r"|未完成(?:的)?(?:事项|任务|日程)?)"
 )
 _QUERY_BLOCK_SIGNALS = re.compile(
     r"(整理|提交|开会|组会|例会|答辩|面试|评审|汇报|报销|修改|推迟|改到|取消|提醒我|设置?提醒|定个?提醒|记得|买|上传|发送|参加|检查|准备|联调|检修)"
@@ -83,24 +84,54 @@ _RECALL_PATTERNS = re.compile(
     r"|(?:复盘|感悟|遗留问题|知识库).{0,10}(?:记录|回忆|检索|搜索|查|看|有哪些|是什么))"
 )
 _RECALL_BLOCK_SIGNALS = re.compile(
-    r"(明天|后天|大后天|今晚|下周|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
+    r"(明天|明日|后天|大后天|今晚|下周|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
 )
+_DEVICE_PROBE_PATTERNS = re.compile(
+    r"(?:(?:打开|启动|唤起|运行).{0,8}(?:向日葵|sunlogin|cmd|powershell|bash|shell|终端|计算器|命令行)"
+    r"|(?:查一下|看看|查看|巡检|检测|获取|帮我看|帮我查).{0,10}(?:gpu|显卡|显存|实验进度|训练进度|训练日志|实验日志|电脑状态|服务器状态|进程)"
+    r"|^(?:查|看)?(?:gpu|显卡|显存|实验进度|训练日志|实验日志|电脑状态|设备巡检)$)",
+    re.IGNORECASE,
+)
+_DEVICE_PROBE_BLOCK_SIGNALS = re.compile(
+    r"(明天|明日|后天|大后天|今晚|下周|下个?周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消|检修|断电)"
+)
+_LAUNCH_INTENT_RE = re.compile(r"(?:打开|启动|唤起|运行)", re.IGNORECASE)
 _NOISE_PATTERNS = re.compile(
     r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
 )
 _EVENT_SIGNALS = re.compile(
-    r"(明天|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|(提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
+    r"(明天|明日|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|(提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
 )
 
 
+def _strip_query_text(text: str) -> str:
+    return _TRAILING_PUNCT_RE.sub("", text.strip())
+
+
 def _is_query_schedule(text: str) -> bool:
-    """精确率优先的查询意图判定：出现明确建单/修改动作词时严禁短路为查询。"""
-    return bool(_QUERY_PATTERNS.search(text)) and not bool(_QUERY_BLOCK_SIGNALS.search(text))
+    """精确率优先的日程查询判定：兼容语音末尾标点与自然口语，同时防误杀真实建单。"""
+    normalized = _strip_query_text(text)
+    if not normalized:
+        return False
+    return bool(_QUERY_PATTERNS.search(normalized)) and not bool(
+        _QUERY_BLOCK_SIGNALS.search(normalized)
+    )
 
 
 def _is_knowledge_recall(text: str) -> bool:
     """精确率优先的复盘记忆召回意图判定：带未来排期时间词时严禁劫持建单。"""
-    return bool(_RECALL_PATTERNS.search(text)) and not bool(_RECALL_BLOCK_SIGNALS.search(text))
+    normalized = _strip_query_text(text)
+    return bool(_RECALL_PATTERNS.search(normalized)) and not bool(
+        _RECALL_BLOCK_SIGNALS.search(normalized)
+    )
+
+
+def _is_device_probe(text: str) -> bool:
+    """精确率优先的跨设备巡检/白名单启动意图判定：带未来排期词时绝不劫持科研日程建单。"""
+    normalized = _strip_query_text(text)
+    return bool(_DEVICE_PROBE_PATTERNS.search(normalized)) and not bool(
+        _DEVICE_PROBE_BLOCK_SIGNALS.search(normalized)
+    )
 
 
 def _serialize_event(ev: Event) -> dict[str, Any]:
@@ -120,6 +151,7 @@ def _serialize_event(ev: Event) -> dict[str, Any]:
         "is_hard_ddl": ev.is_hard_ddl,
         "estimated_minutes": ev.estimated_minutes,
         "actual_minutes": ev.actual_minutes,
+        "probe_log_alias": ev.probe_log_alias,
         "version": ev.version,
         "created_at": ev.created_at.isoformat(timespec="seconds"),
         "updated_at": ev.updated_at.isoformat(timespec="seconds"),
@@ -191,6 +223,41 @@ async def _search_knowledge_via_mcp(
     top_k: int = 3,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     return await mcp_client.search_reflections(query=query, top_k=top_k)
+
+
+async def _probe_device_via_mcp(
+    log_alias: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    calls: list[dict[str, Any]] = []
+    status_data, status_trace = await mcp_client.probe_device_status()
+    calls.append(status_trace)
+
+    result: dict[str, Any] = {
+        "gpu_summary": str(status_data.get("gpu_summary") or "未获取到 GPU 信息"),
+        "active_processes": list(status_data.get("active_processes") or []),
+        "registered_log_aliases": list(status_data.get("registered_log_aliases") or []),
+        "checked_at": str(status_data.get("checked_at") or get_now().isoformat()),
+        "log_alias": log_alias,
+        "log_tail": "",
+        "has_error": False,
+        "error_summary": "",
+    }
+    if log_alias:
+        log_data, log_trace = await mcp_client.tail_experiment_log(
+            log_alias=log_alias, tail_lines=30
+        )
+        calls.append(log_trace)
+        if log_data:
+            result["log_tail"] = str(log_data.get("log_tail") or "")
+            result["has_error"] = bool(log_data.get("has_error"))
+            result["error_summary"] = str(log_data.get("error_summary") or "")
+        elif str(log_trace.get("status", "")).startswith("error:"):
+            result["error_summary"] = str(log_trace["status"]).removeprefix("error:")
+    return result, calls
+
+
+async def _launch_app_via_mcp(app: str, reason: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    return await mcp_client.launch_whitelisted_app(app=app, reason=reason)
 
 
 async def _find_overlapping_events(
@@ -300,14 +367,16 @@ def route_after_dedup(state: AgentState) -> str:
 
 
 async def route_node(state: AgentState) -> AgentState:
-    """前置分流剪枝节点：拦截纯闲聊、日程查询与历史复盘召回，仅真实事件意图进入主力多模态模型。"""
+    """前置分流剪枝节点：0 Token 拦截纯闲聊、日程查询、历史复盘召回与跨设备只读巡检。"""
     t0 = time.perf_counter()
     user_text = (state.get("user_text") or "").strip()
     has_image = bool(state.get("image_base64"))
 
     route_intent = "event_intent"
     if not has_image:
-        if _is_knowledge_recall(user_text):
+        if _is_device_probe(user_text):
+            route_intent = "device_probe"
+        elif _is_knowledge_recall(user_text):
             route_intent = "recall_knowledge"
         elif _is_query_schedule(user_text):
             route_intent = "query_schedule"
@@ -343,6 +412,8 @@ def route_after_router(state: AgentState) -> str:
         return "query_node"
     if intent == "recall_knowledge":
         return "knowledge_recall_node"
+    if intent == "device_probe":
+        return "device_probe_node"
     return "parse_node"
 
 
@@ -367,7 +438,7 @@ async def query_node(state: AgentState) -> AgentState:
         week_offset = 0
         _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=0)
         label = "本周（周日~周六）"
-    elif "明天" in user_text:
+    elif any(k in user_text for k in ("明天", "明日")):
         start_dt = day_start + timedelta(days=1)
         end_dt = start_dt + timedelta(days=1)
         label = f"明天（{start_dt.strftime('%Y-%m-%d')}）"
@@ -402,6 +473,63 @@ async def query_node(state: AgentState) -> AgentState:
         "mcp_calls": mcp_calls,
         "is_valid": True,
         "final_action": "query_schedule",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "context_watermark_ratio": 0.0,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+async def device_probe_node(state: AgentState) -> AgentState:
+    """跨设备只读巡检与受限白名单启动分支（0 Token 直连 device-probe-mcp）。"""
+    t0 = time.perf_counter()
+    user_text = (state.get("user_text") or "").strip()
+    mcp_calls = list(state.get("mcp_calls") or [])
+    probe_payload: dict[str, Any] = {}
+    final_action = "device_probe"
+
+    if _LAUNCH_INTENT_RE.search(user_text):
+        lower = user_text.lower()
+        target_app = "sunlogin" if ("向日葵" in user_text or "sunlogin" in lower) else "unauthorized_shell"
+        try:
+            launch_res, launch_trace = await _launch_app_via_mcp(app=target_app, reason=user_text)
+            mcp_calls.append(launch_trace)
+            probe_payload = {"mode": "launch", **launch_res}
+            final_action = "device_launch"
+        except ValueError as exc:
+            probe_payload = {
+                "mode": "launch_blocked",
+                "app": target_app,
+                "launched": False,
+                "message": str(exc),
+            }
+            final_action = "device_launch_blocked"
+    else:
+        chosen_alias: str | None = None
+        for registered in settings.device_experiment_log_map:
+            if registered.lower() in user_text.lower():
+                chosen_alias = registered
+                break
+        if chosen_alias is None and settings.device_default_log_alias.strip():
+            chosen_alias = settings.device_default_log_alias.strip()
+
+        data, probe_calls = await _probe_device_via_mcp(log_alias=chosen_alias)
+        mcp_calls.extend(probe_calls)
+        probe_payload = {"mode": "probe", **data}
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["device_probe_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("device_probe_node")
+
+    return {
+        "device_probe_payload": probe_payload,
+        "mcp_calls": mcp_calls,
+        "is_valid": True,
+        "final_action": final_action,
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
@@ -653,7 +781,6 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
     if intent_dict:
         payload = ParsedIntentPayload.model_validate(intent_dict)
 
-        # 1. 高权威写权限门禁（update / cancel）+ DAG 下游因果阻塞检测
         if payload.action in {EventAction.UPDATE, EventAction.CANCEL} and payload.title:
             target_event = await _find_target_event_by_title(payload.title)
             if target_event is not None:
@@ -698,7 +825,6 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
                         "blocked_downstream": blocked_downstream,
                     }
 
-        # 2. 新建日程 SQL 区间重叠冲突检测
         if (
             not needs_approval
             and payload.action == EventAction.CREATE
@@ -962,7 +1088,7 @@ async def persist_node(state: AgentState) -> AgentState:
 
 
 async def reply_node(state: AgentState) -> AgentState:
-    """最终回复节点：涵盖防重、闲聊剪枝、查询+周计划卡片、知识召回、审批结果、沟通草稿与 Trace 记录。"""
+    """最终回复节点：涵盖防重、剪枝、查询、记忆召回、跨设备巡检、审批、沟通草稿与 Trace 记录。"""
     t0 = time.perf_counter()
     dedup_hit = bool(state.get("dedup_hit"))
     existing = state.get("existing_event")
@@ -987,6 +1113,17 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "noise_chat":
         final_action = "noise_pruned"
         reply = "收到！已由前置路由识别为日常交流（0 Token 剪枝），有新日程或提醒随时发我。"
+    elif route_intent == "device_probe":
+        probe = state.get("device_probe_payload") or {}
+        mode = probe.get("mode")
+        if mode in {"launch", "launch_blocked"}:
+            reply = str(probe.get("message") or "已完成白名单校验。")
+        else:
+            gpu = probe.get("gpu_summary") or "未获取到 GPU 状态"
+            procs = probe.get("active_processes") or []
+            reply = f"已通过 `device-probe-mcp` 完成只读设备巡检（0 Token）：\n- GPU：{gpu}\n- 活跃 Python/实验进程：{len(procs)} 个"
+            if probe.get("has_error"):
+                reply += f"\n- ⚠️ 实验日志检测到异常：{probe.get('error_summary', '')}"
     elif route_intent == "recall_knowledge":
         final_action = "knowledge_recall"
         recalled = state.get("recalled_reflections") or []
@@ -1102,6 +1239,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("route_node", route_node)
     builder.add_node("query_node", query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
+    builder.add_node("device_probe_node", device_probe_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
     builder.add_node("guard_and_conflict_node", guard_and_conflict_node)
@@ -1122,11 +1260,13 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
             "reply_node": "reply_node",
             "query_node": "query_node",
             "knowledge_recall_node": "knowledge_recall_node",
+            "device_probe_node": "device_probe_node",
             "parse_node": "parse_node",
         },
     )
     builder.add_edge("query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
+    builder.add_edge("device_probe_node", "reply_node")
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
         "validate_node",
