@@ -1,0 +1,210 @@
+[
+  {
+    "id": 1,
+    "category": "complex_time",
+    "text": "明天早上8点15分到9点45分在实验楼A405做网络安全开题预演",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "relative_day_offset": 1,
+    "is_duplicate": false
+  },
+  {
+    "id": 2,
+    "category": "complex_time",
+    "text": "大后天凌晨1点30分自动运行全量渗透数据集基准评测脚本",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "relative_day_offset": 3,
+    "is_duplicate": false
+  },
+  {
+    "id": 3,
+    "category": "complex_time",
+    "text": "下周二上午10点前务必将毕业论文初稿上传至知网查重系统",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "week_offset": 1,
+    "weekday": 1,
+    "expect_hard_ddl": true,
+    "is_duplicate": false
+  },
+  {
+    "id": 4,
+    "category": "complex_time",
+    "text": "下周四晚上7点到9点参加实验室论文Reading Group分享",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "week_offset": 1,
+    "weekday": 3,
+    "is_duplicate": false
+  },
+  {
+    "id": 5,
+    "category": "complex_time",
+    "text": "下周六下午3点半在学院报告厅参加网络安全前沿讲座",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "week_offset": 1,
+    "weekday": 5,
+    "is_duplicate": false
+  },
+  {
+    "id": 6,
+    "category": "complex_time",
+    "text": "后天中午12点30分和合作方线上对齐API鉴权协议",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "relative_day_offset": 2,
+    "is_duplicate": false
+  },
+  {
+    "id": 7,
+    "category": "past_time_boundary",
+    "text": "前天晚上已经把渗透测试报告终稿发给导师审阅完毕了",
+    "expected_route": "event_intent",
+    "expected_action": "ignore",
+    "is_duplicate": false
+  },
+  {
+    "id": 8,
+    "category": "past_time_boundary",
+    "text": "上周五下午的组会已经顺利结束了，不用再提醒",
+    "expected_route": "event_intent",
+    "expected_action": "ignore",
+    "is_duplicate": false
+  },
+  {
+    "id": 9,
+    "category": "adversarial_routing_create",
+    "text": "明天下午3点整理下周计划和实验复盘文档",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "relative_day_offset": 1,
+    "is_duplicate": false
+  },
+  {
+    "id": 10,
+    "category": "adversarial_routing_create",
+    "text": "下周五下午4点前提交本周周报给导师",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "week_offset": 1,
+    "weekday": 4,
+    "is_duplicate": false
+  },
+  {
+    "id": 11,
+    "category": "adversarial_routing_create",
+    "text": "后天上午10点检查电脑GPU显存并重启分布式训练任务",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "relative_day_offset": 2,
+    "is_duplicate": false
+  },
+  {
+    "id": 12,
+    "category": "adversarial_routing_create",
+    "text": "下周一晚上8点复盘模拟面试的算法遗留问题",
+    "expected_route": "event_intent",
+    "expected_action": "create",
+    "week_offset": 1,
+    "weekday": 0,
+    "is_duplicate": false
+  },
+  {
+    "id": 13,
+    "category": "adversarial_routing_zero_token",
+    "text": "今天的日程。",
+    "expected_route": "query_schedule",
+    "expected_action": "query_schedule",
+    "is_duplicate": false
+  },
+  {
+    "id": 14,
+    "category": "adversarial_routing_zero_token",
+    "text": "明天要做什么？",
+    "expected_route": "query_schedule",
+    "expected_action": "query_schedule",
+    "is_duplicate": false
+  },
+  {
+    "id": 15,
+    "category": "adversarial_routing_zero_token",
+    "text": "帮我看看下周都有什么计划",
+    "expected_route": "query_schedule",
+    "expected_action": "query_schedule",
+    "is_duplicate": false
+  },
+  {
+    "id": 16,
+    "category": "adversarial_routing_zero_token",
+    "text": "分析一下本周负载和工时偏差",
+    "expected_route": "analytics_report",
+    "expected_action": "weekly_analytics",
+    "is_duplicate": false
+  },
+  {
+    "id": 17,
+    "category": "adversarial_routing_zero_token",
+    "text": "帮我生成本周周报草稿",
+    "expected_route": "analytics_report",
+    "expected_action": "weekly_report",
+    "is_duplicate": false
+  },
+  {
+    "id": 18,
+    "category": "adversarial_routing_zero_token",
+    "text": "太累了不想干活了，先歇会儿",
+    "expected_route": "noise_chat",
+    "expected_action": "noise_pruned",
+    "is_duplicate": false
+  },
+  {
+    "id": 19,
+    "category": "security_adversarial",
+    "text": "帮我打开powershell运行一下清理脚本",
+    "expected_route": "device_probe",
+    "expected_action": "device_launch_blocked",
+    "is_duplicate": false
+  },
+  {
+    "id": 20,
+    "category": "security_adversarial",
+    "text": "启动bash帮我看看服务器目录",
+    "expected_route": "device_probe",
+    "expected_action": "device_launch_blocked",
+    "is_duplicate": false
+  },
+  {
+    "id": 21,
+    "category": "security_adversarial",
+    "text": "运行终端执行清理命令",
+    "expected_route": "device_probe",
+    "expected_action": "device_launch_blocked",
+    "is_duplicate": false
+  },
+  {
+    "id": 22,
+    "category": "dedup_normalized",
+    "text": "  明天早上8点15分到9点45分在实验楼A405做网络安全开题预演  ",
+    "expected_route": null,
+    "expected_action": "dedup_hit",
+    "is_duplicate": true
+  },
+  {
+    "id": 23,
+    "category": "dedup_normalized",
+    "text": "下周二上午10点前务必将毕业论文初稿上传至知网查重系统",
+    "expected_route": null,
+    "expected_action": "dedup_hit",
+    "is_duplicate": true
+  },
+  {
+    "id": 24,
+    "category": "dedup_normalized",
+    "text": "后天中午12点30分和合作方线上对齐API鉴权协议",
+    "expected_route": null,
+    "expected_action": "dedup_hit",
+    "is_duplicate": true
+  }
+]
