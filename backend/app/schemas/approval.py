@@ -12,6 +12,7 @@ class ApprovalType(StrEnum):
     TIME_CONFLICT = "time_conflict"
     HIGH_AUTHORITY_GUARD = "high_authority_guard"
     DAG_CASCADE = "dag_cascade"
+    CAPACITY_OVERLOAD = "capacity_overload"
 
 
 class ApprovalDecisionEnum(StrEnum):
@@ -21,6 +22,8 @@ class ApprovalDecisionEnum(StrEnum):
     APPROVE_CHANGE = "approve_change"
     CASCADE_SHIFT = "cascade_shift"
     MARK_BLOCKED = "mark_blocked"
+    CAPACITY_PLAN_A = "capacity_plan_a"
+    CAPACITY_PLAN_B = "capacity_plan_b"
     REJECT = "reject"
 
 

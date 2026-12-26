@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     device_default_log_alias: str = ""
     sunlogin_exe_path: str = ""
 
+    # V4 个人带宽容量（Capacity）阈值配置
+    daily_capacity_minutes: int = 480
+    capacity_overload_warn_ratio: float = 0.85
+
     # MinIO 对象存储
     minio_endpoint: str = "127.0.0.1:9000"
     minio_public_endpoint: str = "127.0.0.1:9000"

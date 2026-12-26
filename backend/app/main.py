@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import (
+    analytics,
     auth,
     chat,
     device,
@@ -33,7 +34,11 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    logger.info("app_starting", env=settings.app_env, stage="V3c-device-probe-mcp-enum-guard")
+    logger.info(
+        "app_starting",
+        env=settings.app_env,
+        stage="V4-capacity-calibration-weekly-report-fullstack",
+    )
     try:
         await init_checkpointer()
     except Exception as exc:
@@ -62,8 +67,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="AI 首席幕僚与跨设备个人 Agent (V3c)",
-    version="0.7.0",
+    title="AI 首席幕僚与跨设备个人 Agent (V4)",
+    version="1.0.0",
     lifespan=lifespan,
 )
 
@@ -106,3 +111,4 @@ app.include_router(schedule.router)
 app.include_router(knowledge.router)
 app.include_router(workspace.router)
 app.include_router(device.router)
+app.include_router(analytics.router)
