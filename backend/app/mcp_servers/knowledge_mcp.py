@@ -5,7 +5,7 @@ import uuid
 from typing import Any
 
 import uvicorn
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -15,7 +15,7 @@ from app.core.database import AsyncSessionLocal
 from app.repositories.knowledge_repo import ReflectionRepository
 from app.services.embedding_service import embed_text
 
-mcp = FastMCP("knowledge-mcp", stateless_http=True)
+mcp = MCPServer("knowledge-mcp")
 
 
 async def handle_save_event_reflection(
@@ -134,7 +134,7 @@ class _BearerAuthMiddleware(BaseHTTPMiddleware):
 
 
 def create_app():
-    app = mcp.streamable_http_app()
+    app = mcp.streamable_http_app(stateless_http=True)
     app.add_middleware(_BearerAuthMiddleware)
     return app
 

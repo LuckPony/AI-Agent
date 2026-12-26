@@ -64,8 +64,57 @@ export interface CommunicationDraft {
   safety_notice?: string;
 }
 
+export interface McpCallRecord {
+  server: string;
+  tool: string;
+  transport: string;
+  status: string;
+  duration_ms: number;
+  args?: Record<string, unknown>;
+  result_count?: number;
+}
+
+export interface ReflectionRecord {
+  id: string;
+  event_id: string;
+  summary: string;
+  open_issues: string[];
+  actual_minutes: number | null;
+  category: string;
+  audio_object_key: string | null;
+  created_at: string;
+}
+
+export interface KnowledgeRecallItem {
+  reflection_id: string;
+  event_id: string;
+  event_title: string;
+  summary: string;
+  open_issues: string[];
+  actual_minutes: number | null;
+  estimated_minutes: number | null;
+  category: string;
+  score: number;
+  created_at: string;
+}
+
+export interface VoiceJobRecord {
+  id: string;
+  object_key: string;
+  filename: string | null;
+  content_type: string;
+  mode: string;
+  event_id: string | null;
+  status: "queued" | "processing" | "completed" | "failed" | string;
+  transcript: string | null;
+  error_message: string | null;
+  dispatch_mode?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ServerPushNotification {
-  event_type: "reminder" | "rollover" | string;
+  event_type: "reminder" | "rollover" | "voice_transcribed" | string;
   title: string;
   body: string;
   payload?: Record<string, unknown>;
@@ -127,6 +176,7 @@ export interface StreamMetrics {
   validation_error_history?: ValidationErrorRound[];
   executed_nodes: string[];
   node_timings_ms?: Record<string, number>;
+  mcp_calls?: McpCallRecord[];
   trace_id?: string | null;
 }
 
@@ -158,7 +208,7 @@ export interface AgentTraceRecord {
   dedup_hit: boolean;
   executed_nodes: string[];
   node_timings_ms: Record<string, number>;
-  mcp_calls: Record<string, unknown>[];
+  mcp_calls: McpCallRecord[];
   retry_count: number;
   validation_error_history: ValidationErrorRound[];
   prompt_tokens: number;
@@ -179,6 +229,7 @@ export interface ChatMessage {
   activeNode?: string | null;
   eventCreated?: EventRecord | null;
   weeklyPlan?: WeeklyPlanResponse | null;
+  recalledKnowledge?: KnowledgeRecallItem[] | null;
   rolloverCard?: RolloverPayload | null;
   communicationDraft?: CommunicationDraft | null;
   pendingApproval?: PendingApproval | null;

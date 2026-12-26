@@ -64,14 +64,28 @@ async def embed_text(text: str) -> tuple[list[float], str]:
     if not cleaned:
         return [0.0] * EMBEDDING_VECTOR_DIM, "empty"
 
-    api_key = (settings.embedding_api_key or settings.llm_api_key).strip()
-    base_url = (settings.embedding_base_url or settings.llm_base_url).rstrip("/")
+    embed_base = settings.embedding_base_url.strip()
+    embed_key = settings.embedding_api_key.strip()
+    if embed_base:
+        if not embed_key:
+            logger.warning("embedding_base_url_missing_api_key_fallback")
+            return (
+                compute_deterministic_embedding(cleaned, EMBEDDING_VECTOR_DIM),
+                "local-ngram-hash",
+            )
+        base_url = embed_base.rstrip("/")
+        api_key = embed_key
+    else:
+        base_url = settings.llm_base_url.strip().rstrip("/")
+        api_key = embed_key or settings.llm_api_key.strip()
+
+    endpoint_url = base_url if base_url.endswith("/embeddings") else f"{base_url}/embeddings"
 
     if api_key and base_url:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post(
-                    f"{base_url}/embeddings",
+                    endpoint_url,
                     headers={"Authorization": f"Bearer {api_key}"},
                     json={
                         "model": settings.embedding_model,

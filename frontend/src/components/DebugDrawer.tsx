@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   CopyCheck,
+  Plug,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -89,6 +90,12 @@ export function DebugDrawer({
                             {t.final_action}
                           </span>
                         )}
+                        {t.mcp_calls.length > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-violet-950 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+                            <Plug className="h-2.5 w-2.5" />
+                            MCP x{t.mcp_calls.length}
+                          </span>
+                        )}
                         <span className="text-[10px] text-slate-400">
                           自纠 {t.retry_count} 轮 · {t.total_tokens} tok · {t.duration_ms}ms
                         </span>
@@ -157,9 +164,28 @@ export function DebugDrawer({
                         </div>
                       )}
 
-                      <div className="text-[10px] text-slate-400">
-                        MCP 调用：{t.mcp_calls.length === 0 ? "无（V3 阶段接入）" : `${t.mcp_calls.length} 次`}
-                      </div>
+                      {t.mcp_calls.length > 0 ? (
+                        <div className="rounded-lg border border-violet-900/60 bg-violet-950/40 p-2">
+                          <div className="mb-1 font-semibold text-violet-300">
+                            FastMCP 工具调用明细（{t.mcp_calls.length} 次）
+                          </div>
+                          <div className="space-y-1">
+                            {t.mcp_calls.map((mc, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded bg-slate-900/80 px-2 py-1 font-mono text-[10px] text-slate-300"
+                              >
+                                <span className="text-violet-300">{mc.server}</span>.{mc.tool}() ·{" "}
+                                <span className="text-sky-300">{mc.transport}</span> ·{" "}
+                                {mc.duration_ms}ms · {mc.status}
+                                {mc.result_count !== undefined ? ` · hits=${mc.result_count}` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-500">本次未触发外部 MCP 调用</div>
+                      )}
                     </div>
                   )}
                 </div>

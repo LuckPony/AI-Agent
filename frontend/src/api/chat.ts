@@ -5,13 +5,16 @@ import type {
   CalendarSubscribeInfo,
   CommunicationDraft,
   EventRecord,
+  KnowledgeRecallItem,
   LedgerHistoryResponse,
   PendingApproval,
+  ReflectionRecord,
   RolloverAction,
   RolloverPayload,
   ServerPushNotification,
   StreamMetrics,
   TokenResponse,
+  VoiceJobRecord,
   WeeklyPlanResponse,
 } from "../types";
 
@@ -96,6 +99,80 @@ export async function requestCommunicationDraft(payload: {
   return res.json();
 }
 
+export async function createEventReflection(
+  eventId: string,
+  payload: {
+    summary: string;
+    open_issues: string[];
+    actual_minutes?: number | null;
+    category?: string;
+  }
+): Promise<ReflectionRecord> {
+  const res = await apiFetch(`/api/events/${eventId}/reflections`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "保存复盘失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchEventReflections(eventId: string): Promise<ReflectionRecord[]> {
+  const res = await apiFetch(`/api/events/${eventId}/reflections`);
+  if (!res.ok) {
+    throw new Error(`加载复盘记录失败: HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return data.reflections ?? [];
+}
+
+export async function searchKnowledge(
+  query: string,
+  topK = 3
+): Promise<KnowledgeRecallItem[]> {
+  const res = await apiFetch("/api/knowledge/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, top_k: topK }),
+  });
+  if (!res.ok) {
+    throw new Error(`检索复盘知识库失败: HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return data.items ?? [];
+}
+
+export async function uploadVoiceNote(
+  audioBlob: Blob,
+  filename = "voice.webm",
+  mode = "chat"
+): Promise<VoiceJobRecord> {
+  const formData = new FormData();
+  formData.append("audio", audioBlob, filename);
+  formData.append("mode", mode);
+
+  const res = await apiFetch("/api/voice/upload", {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "语音上传失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchVoiceJob(jobId: string): Promise<VoiceJobRecord> {
+  const res = await apiFetch(`/api/voice/jobs/${jobId}`);
+  if (!res.ok) {
+    throw new Error(`查询语音任务状态失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function fetchEventLedger(eventId: string): Promise<LedgerHistoryResponse> {
   const res = await apiFetch(`/api/events/${eventId}/ledger`);
   if (!res.ok) {
@@ -174,6 +251,7 @@ export interface StreamCallbacks {
   onDelta?: (chunk: string) => void;
   onEventCreated?: (event: EventRecord) => void;
   onWeeklyPlan?: (plan: WeeklyPlanResponse) => void;
+  onKnowledgeRecalled?: (items: KnowledgeRecallItem[]) => void;
   onCommunicationDraft?: (draft: CommunicationDraft) => void;
   onApprovalRequired?: (approval: PendingApproval) => void;
   onDone?: (payload: { parse_error: string | null; metrics: StreamMetrics }) => void;
@@ -197,6 +275,11 @@ function dispatchStreamEvent(
       break;
     case "weekly_plan":
       callbacks.onWeeklyPlan?.(payload.plan as WeeklyPlanResponse);
+      break;
+    case "knowledge_recalled":
+      callbacks.onKnowledgeRecalled?.(
+        (payload.items as KnowledgeRecallItem[]) ?? []
+      );
       break;
     case "communication_draft":
       callbacks.onCommunicationDraft?.(payload as unknown as CommunicationDraft);
@@ -290,6 +373,7 @@ export async function subscribeNotifications(
       if (
         eventName === "reminder" ||
         eventName === "rollover" ||
+        eventName === "voice_transcribed" ||
         eventName === "notification"
       ) {
         onServerPush?.({

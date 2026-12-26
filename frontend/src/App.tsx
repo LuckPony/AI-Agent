@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BookOpen,
   Calendar,
   CalendarDays,
   Clock,
@@ -10,17 +11,20 @@ import {
   Loader2,
   LogOut,
   MapPin,
+  Mic,
   Moon,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Square,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
 import {
   applyRolloverAction,
+  createEventReflection,
   fetchEventLedger,
   fetchEvents,
   fetchIcsSubscribeInfo,
@@ -32,11 +36,14 @@ import {
   streamChat,
   subscribeNotifications,
   undoEventVersion,
+  uploadVoiceNote,
 } from "./api/chat";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { DebugDrawer } from "./components/DebugDrawer";
 import { DraftCopyBox } from "./components/DraftCopyBox";
+import { KnowledgeRecallCard } from "./components/KnowledgeRecallCard";
 import { LoginView } from "./components/LoginView";
+import { ReflectionModal } from "./components/ReflectionModal";
 import { RolloverCard } from "./components/RolloverCard";
 import { WeeklyPlanCard } from "./components/WeeklyPlanCard";
 import { useAppStore } from "./store/useAppStore";
@@ -52,7 +59,8 @@ import type {
 const NODE_LABELS: Record<string, string> = {
   dedup_node: "SHA-256 入口幂等防重检查...",
   route_node: "前置噪音剪枝与意图分流...",
-  query_node: "直查 PostgreSQL 日程与周计划...",
+  query_node: "经 calendar-ledger-mcp 查询周计划...",
+  knowledge_recall_node: "经 knowledge-mcp 检索 pgvector 历史复盘...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
   guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG 检测...",
@@ -101,10 +109,18 @@ export default function App() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
 
+  const [isRecording, setIsRecording] = useState(false);
+  const [voiceUploading, setVoiceUploading] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
   const [activeLedger, setActiveLedger] = useState<LedgerHistoryResponse | null>(null);
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
   const [rolloverBusyId, setRolloverBusyId] = useState<string | null>(null);
+
+  const [reflectTarget, setReflectTarget] = useState<EventRecord | null>(null);
+  const [reflectBusy, setReflectBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +157,23 @@ export default function App() {
           content: `🌙 ${notif.title}\n${notif.body}`,
           rolloverCard: rolloverPayload,
         });
+      } else if (notif.event_type === "voice_transcribed" && notif.payload) {
+        const status = String(notif.payload.status ?? "");
+        const transcript = String(notif.payload.transcript ?? "");
+        if (status === "completed" && transcript) {
+          setInputText(transcript);
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: `🎙️ 语音已通过 ARQ 异步转写完成，并自动填入下方输入框（确认无误后回车发送即可）：\n「${transcript}」`,
+          });
+        } else {
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: `🎙️ ${notif.title}：${notif.body}`,
+          });
+        }
       } else {
         addMessage({
           id: crypto.randomUUID(),
@@ -168,6 +201,61 @@ export default function App() {
     setSelectedImage(null);
     setImagePreview(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleToggleVoiceRecord = async () => {
+    if (voiceUploading) return;
+
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      alert("当前浏览器环境不支持麦克风录音，请使用新版 Chrome / Edge / Safari。");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        if (audioBlob.size === 0) return;
+
+        setVoiceUploading(true);
+        try {
+          const job = await uploadVoiceNote(audioBlob, "voice.webm", "chat");
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: `🎙️ 语音已存入 MinIO 并投递至异步转写队列（${job.dispatch_mode ?? "arq"} · 任务 ${job.id.slice(0, 8)}），完成后将通过 SSE 自动回填输入框。`,
+          });
+        } catch (err) {
+          alert(err instanceof Error ? err.message : "语音上传失败");
+        } finally {
+          setVoiceUploading(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "无法访问麦克风，请检查浏览器权限。");
+    }
   };
 
   const handleCopyIcs = async () => {
@@ -239,6 +327,31 @@ export default function App() {
       });
     } catch (err) {
       alert(err instanceof Error ? err.message : "生成沟通草稿失败");
+    }
+  };
+
+  const handleSubmitReflection = async (payload: {
+    summary: string;
+    open_issues: string[];
+    actual_minutes: number | null;
+    category: string;
+  }) => {
+    if (!reflectTarget) return;
+    setReflectBusy(true);
+    try {
+      await createEventReflection(reflectTarget.id, payload);
+      const title = reflectTarget.title;
+      setReflectTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["events"] });
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已通过 knowledge-mcp 将「${title}」的复盘感悟与实际耗时（${payload.actual_minutes ?? "未填"}m）写入 pgvector 知识库。下次提问相关内容时即可自动语义召回！`,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "保存复盘失败");
+    } finally {
+      setReflectBusy(false);
     }
   };
 
@@ -433,6 +546,9 @@ export default function App() {
         onWeeklyPlan: (plan) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan }));
         },
+        onKnowledgeRecalled: (items) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, recalledKnowledge: items }));
+        },
         onCommunicationDraft: (draft) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
         },
@@ -489,7 +605,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V3 · 周计划图谱 + .ics提醒 + 结转 + 文案草稿</span>
+              <span>V3a · FastMCP + ARQ语音 + pgvector复盘记忆</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -619,6 +735,11 @@ export default function App() {
                   />
                 )}
 
+                {/* V3a pgvector 历史复盘语义召回卡片 */}
+                {msg.recalledKnowledge && msg.recalledKnowledge.length > 0 && (
+                  <KnowledgeRecallCard items={msg.recalledKnowledge} />
+                )}
+
                 {/* V3 晚间结转轻提示卡片 */}
                 {msg.rolloverCard && (
                   <RolloverCard
@@ -698,7 +819,8 @@ export default function App() {
                     ) : (
                       <span>
                         节点：{msg.metrics.executed_nodes.join(" → ")} · 自纠：
-                        {msg.metrics.retry_count ?? 0} 轮 · Tokens：
+                        {msg.metrics.retry_count ?? 0} 轮 · MCP：
+                        {msg.metrics.mcp_calls?.length ?? 0} 次 · Tokens：
                         {msg.metrics.total_tokens}
                       </span>
                     )}
@@ -750,6 +872,26 @@ export default function App() {
               <ImagePlus className="h-5 w-5" />
             </button>
 
+            <button
+              type="button"
+              onClick={handleToggleVoiceRecord}
+              disabled={voiceUploading}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition ${
+                isRecording
+                  ? "animate-pulse border-rose-400 bg-rose-600 text-white"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              }`}
+              title={isRecording ? "点击停止并上传异步转写" : "点击开始录音（ARQ 异步转写）"}
+            >
+              {voiceUploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isRecording ? (
+                <Square className="h-4 w-4" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </button>
+
             <textarea
               rows={1}
               value={inputText}
@@ -760,7 +902,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法、问「本周计划」「明天安排」，或上传通知截图..."
+              placeholder="输入日程想法、问「本周计划」「上次组会提了什么问题」，或点击录音/上传截图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
@@ -848,6 +990,11 @@ export default function App() {
                           {ev.end_time ? ` ~ ${formatDateTime(ev.end_time)}` : ""}
                         </div>
                       )}
+                      {ev.actual_minutes !== null && (
+                        <div className="mt-0.5 text-[11px] text-violet-700">
+                          工时：预估 {ev.estimated_minutes}m / 实际 {ev.actual_minutes}m
+                        </div>
+                      )}
                       {ev.location && (
                         <div className="mt-0.5 text-slate-500">
                           地点：{ev.location}
@@ -861,7 +1008,15 @@ export default function App() {
                         />
                       )}
 
-                      <div className="mt-2 flex items-center gap-2 border-t border-slate-100 pt-2">
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setReflectTarget(ev)}
+                          className="inline-flex items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          复盘
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -920,6 +1075,13 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <ReflectionModal
+        event={reflectTarget}
+        busy={reflectBusy}
+        onSubmit={handleSubmitReflection}
+        onClose={() => setReflectTarget(null)}
+      />
 
       <DebugDrawer
         open={showDebugDrawer}

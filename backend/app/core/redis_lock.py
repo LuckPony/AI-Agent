@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -92,7 +93,9 @@ class DistributedApprovalGuard:
             yield
         finally:
             try:
-                await self.client.eval(_RELEASE_LUA, 1, lock_key, token)
+                release_res = self.client.eval(_RELEASE_LUA, 1, lock_key, token)
+                if inspect.isawaitable(release_res):
+                    await release_res
             except Exception as exc:
                 logger.warning("redis_lock_release_failed", lock_key=lock_key, error=str(exc))
 

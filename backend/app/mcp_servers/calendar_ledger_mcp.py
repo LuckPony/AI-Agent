@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import uvicorn
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -19,7 +19,7 @@ from app.repositories.ledger_repo import LedgerRepository
 from app.schemas.event import EventRead
 from app.services.calendar_service import assemble_weekly_plan, get_sunday_week_bounds
 
-mcp = FastMCP("calendar-ledger-mcp", stateless_http=True)
+mcp = MCPServer("calendar-ledger-mcp")
 
 
 async def handle_get_weekly_plan(week_offset: int = 0) -> dict[str, Any]:
@@ -117,7 +117,7 @@ class _BearerAuthMiddleware(BaseHTTPMiddleware):
 
 
 def create_app():
-    app = mcp.streamable_http_app()
+    app = mcp.streamable_http_app(stateless_http=True)
     app.add_middleware(_BearerAuthMiddleware)
     return app
 

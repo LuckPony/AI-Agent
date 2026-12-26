@@ -27,17 +27,27 @@ class Settings(BaseSettings):
     asr_base_url: str = ""
     asr_api_key: str = ""
     asr_model: str = "whisper-1"
+    asr_language: str = "zh"
 
     # 数据库与中间件
     database_url: str = "postgresql+asyncpg://postgres:123456@127.0.0.1:5432/chief_of_staff"
     redis_url: str = "redis://127.0.0.1:6379/0"
 
-    # FastMCP Streamable HTTP 服务地址与共享 Bearer Token
+    # MCP Streamable HTTP 服务地址与共享 Bearer Token
     mcp_auth_token: str = "dev-mcp-bearer-token-please-change"
     mcp_calendar_url: str = "http://127.0.0.1:8001/mcp"
     mcp_knowledge_url: str = "http://127.0.0.1:8002/mcp"
+    mcp_workspace_url: str = "http://127.0.0.1:8003/mcp"
     mcp_auto_fallback_local: bool = True
     voice_inline_fallback: bool = True
+
+    # V3b 工作区证据拉取与会前简报配置（只读，真实令牌仅放 .env）
+    github_token: str = ""
+    github_default_repo: str = ""
+    notion_token: str = ""
+    workspace_local_roots: str = ""
+    briefing_window_min_minutes: int = 30
+    briefing_window_max_minutes: int = 65
 
     # MinIO 对象存储
     minio_endpoint: str = "127.0.0.1:9000"
@@ -79,6 +89,15 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def workspace_local_root_paths(self) -> list[Path]:
+        raw = self.workspace_local_roots.strip()
+        if not raw:
+            default_docs = (BACKEND_ROOT.parent / "docs").resolve()
+            return [default_docs]
+        parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
+        return [Path(p).expanduser().resolve() for p in parts]
 
 
 settings = Settings()

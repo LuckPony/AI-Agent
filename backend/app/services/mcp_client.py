@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import timedelta
 from typing import Any
 
+import httpx2
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -46,13 +46,13 @@ class MCPToolClient:
         arguments: dict[str, Any],
     ) -> Any:
         headers = {"Authorization": f"Bearer {settings.mcp_auth_token}"}
+        timeout = httpx2.Timeout(5.0, read=15.0)
         async with (
-            streamablehttp_client(
+            httpx2.AsyncClient(headers=headers, timeout=timeout) as http_client,
+            streamable_http_client(
                 url=server_url,
-                headers=headers,
-                timeout=timedelta(seconds=5),
-                sse_read_timeout=timedelta(seconds=15),
-            ) as (read_stream, write_stream, _),
+                http_client=http_client,
+            ) as (read_stream, write_stream),
             ClientSession(read_stream, write_stream) as session,
         ):
             await session.initialize()

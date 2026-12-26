@@ -23,7 +23,7 @@ from app.core.database import Base
 
 
 class Event(Base):
-    """V1a 锁定版核心事件主表（已升级强类型 TIMESTAMPTZ 与权威度/工时/版本契约字段）。"""
+    """核心事件主表（强类型 TIMESTAMPTZ + 权威度/工时/版本/提醒与会前简报幂等标记）。"""
 
     __tablename__ = "events"
     __table_args__ = (
@@ -51,7 +51,6 @@ class Event(Base):
     image_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # V1a 前置锁定核心契约字段（服务 V1b 账本 / V2a 门禁 / V3a 复盘 / V4 容量分析）
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -85,6 +84,10 @@ class Event(Base):
     )
 
     reminder_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    briefing_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )

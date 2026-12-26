@@ -1,4 +1,4 @@
-.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend eval
+.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a
 
 help:
 	@echo "AI 首席幕僚 · Makefile 指令清单"
@@ -11,9 +11,12 @@ help:
 	@echo "  make downgrade        回滚上一版迁移"
 	@echo "  make fmt              自动格式化后端代码"
 	@echo "  make check            一键全量检查 (ruff + mypy + pytest + tsc)"
-	@echo "  make backend          启动 FastAPI 开发服务 (8000)"
+	@echo "  make backend          启动 FastAPI 主服务 (8000)"
 	@echo "  make frontend         启动 PWA 开发服务 (5173)"
-	@echo "  make eval             运行 V0 基线 30 条评测"
+	@echo "  make mcp-calendar     启动独立 calendar-ledger-mcp (8001)"
+	@echo "  make mcp-knowledge    启动独立 knowledge-mcp (8002)"
+	@echo "  make worker           启动 ARQ 异步语音转写 Worker"
+	@echo "  make eval-v3a         运行 V3a (FastMCP + pgvector) 评测"
 
 install:
 	cd backend && uv sync --dev
@@ -29,7 +32,7 @@ reset-db:
 	docker compose down -v && docker compose up -d && docker compose ps
 
 rev:
-	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v0_initial_events'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
+	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v3a_reflections_pgvector_voice'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
 
 migrate:
 	cd backend && uv run alembic upgrade head
@@ -52,13 +55,29 @@ backend:
 frontend:
 	cd frontend && npm run dev
 
+mcp-calendar:
+	cd backend && uv run python -m app.mcp_servers.calendar_ledger_mcp
+
+mcp-knowledge:
+	cd backend && uv run python -m app.mcp_servers.knowledge_mcp
+
+worker:
+	cd backend && uv run arq app.workers.arq_worker.WorkerSettings
+
 eval:
 	cd backend && uv run python eval/run_v0_eval.py
+
 eval-v1a:
 	cd backend && uv run python eval/run_v1a_eval.py
+
 eval-v1b:
 	cd backend && uv run python eval/run_v1b_eval.py
+
 eval-v2a:
 	cd backend && uv run python eval/run_v2a_eval.py
+
 eval-v3:
 	cd backend && uv run python eval/run_v3_eval.py
+
+eval-v3a:
+	cd backend && uv run python eval/run_v3a_eval.py
