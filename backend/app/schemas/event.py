@@ -24,6 +24,7 @@ class EventRead(BaseModel):
     is_hard_ddl: bool
     estimated_minutes: int
     actual_minutes: int | None = None
+    probe_log_alias: str | None = None
     version: int
     created_at: datetime
     updated_at: datetime

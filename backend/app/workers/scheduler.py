@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -14,14 +16,16 @@ from app.core.notifier import notifier
 from app.repositories.event_repo import EventRepository
 from app.schemas.event import EventRead
 from app.services.briefing_service import generate_pre_meeting_briefing
+from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
 
 _scheduler: AsyncIOScheduler | None = None
+_RESEARCH_SIGNAL_RE = re.compile(r"(GPU|gpu|实验|训练|loss|模型|跑代码)")
 
 
 async def scan_upcoming_reminders() -> int:
-    """每分钟扫描未来 10 分钟内即将开始的日程并触发多通道提醒（通过 reminder_sent_at 保证幂等）。"""
+    """每分钟扫描未来 10 分钟内即将开始的日程并触发多通道提醒（科研事件顺手附带只读巡检摘要）。"""
     now = get_now()
     window_end = now + timedelta(minutes=11)
     sent_count = 0
@@ -34,13 +38,44 @@ async def scan_upcoming_reminders() -> int:
                 ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""
             )
             loc = f" · 地点：{ev.location}" if ev.location else ""
+            body = f"将于 {time_str} 开始{loc}"
+            payload: dict[str, Any] = {
+                "event": EventRead.model_validate(ev).model_dump(mode="json"),
+            }
+
+            alias = (ev.probe_log_alias or "").strip() or (
+                settings.device_default_log_alias.strip()
+                if _RESEARCH_SIGNAL_RE.search(ev.title)
+                else ""
+            )
+            if ev.probe_log_alias or _RESEARCH_SIGNAL_RE.search(ev.title):
+                try:
+                    status_data, _ = await mcp_client.probe_device_status()
+                    probe_info: dict[str, Any] = {**status_data}
+                    gpu_text = str(status_data.get("gpu_summary") or "")
+                    if gpu_text:
+                        body += f"\n🖥️ {gpu_text}"
+                    if alias:
+                        log_data, _ = await mcp_client.tail_experiment_log(
+                            log_alias=alias, tail_lines=25
+                        )
+                        probe_info["log_alias"] = alias
+                        probe_info["log_tail"] = log_data.get("log_tail", "")
+                        probe_info["has_error"] = bool(log_data.get("has_error"))
+                        probe_info["error_summary"] = str(log_data.get("error_summary") or "")
+                        if probe_info["has_error"]:
+                            body += f"\n⚠️ 日志异常：{probe_info['error_summary'][:120]}"
+                        else:
+                            body += f"\n✅ 日志 [{alias}] 暂未检测到异常关键字"
+                    payload["device_probe"] = probe_info
+                except Exception as exc:
+                    logger.warning("reminder_device_probe_skipped", event_id=str(ev.id), error=str(exc))
+
             await notifier.dispatch(
                 event_type="reminder",
                 title=f"提前10分钟提醒：{ev.title}",
-                body=f"将于 {time_str} 开始{loc}",
-                payload={
-                    "event": EventRead.model_validate(ev).model_dump(mode="json"),
-                },
+                body=body,
+                payload=payload,
             )
             await repo.mark_reminder_sent(ev, now)
             sent_count += 1

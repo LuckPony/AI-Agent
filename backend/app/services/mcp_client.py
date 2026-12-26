@@ -15,6 +15,11 @@ from app.mcp_servers.calendar_ledger_mcp import (
     handle_get_event_ledger,
     handle_get_weekly_plan,
 )
+from app.mcp_servers.device_probe_mcp import (
+    handle_launch_whitelisted_app,
+    handle_probe_device_status,
+    handle_tail_experiment_log,
+)
 from app.mcp_servers.knowledge_mcp import (
     handle_save_event_reflection,
     handle_search_reflections,
@@ -46,7 +51,7 @@ def _parse_mcp_tool_content(call_result: Any) -> Any:
 
 
 class MCPToolClient:
-    """统一 MCP 2.x Streamable HTTP 客户端：跨进程调用 3 组独立 MCP Server 并完整记录 Trace。"""
+    """统一 MCP 2.x Streamable HTTP 客户端：跨进程调用 4 组独立 MCP Server 并完整记录 Trace。"""
 
     async def _call_remote(
         self,
@@ -309,6 +314,68 @@ class MCPToolClient:
             fallback_fn=lambda: handle_scan_local_docs(since_days=since_days, max_items=max_items),
             count_key="items",
         )
+
+    async def probe_device_status(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="device-probe-mcp",
+            server_url=settings.mcp_device_url,
+            tool_name="probe_device_status",
+            arguments={},
+            fallback_fn=handle_probe_device_status,
+            count_key="active_processes",
+        )
+
+    async def tail_experiment_log(
+        self,
+        *,
+        log_alias: str,
+        tail_lines: int = 40,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._invoke_with_fallback(
+            server_name="device-probe-mcp",
+            server_url=settings.mcp_device_url,
+            tool_name="tail_experiment_log",
+            arguments={"log_alias": log_alias, "tail_lines": tail_lines},
+            fallback_fn=lambda: handle_tail_experiment_log(
+                log_alias=log_alias, tail_lines=tail_lines
+            ),
+            count_key="line_count",
+        )
+
+    async def launch_whitelisted_app(
+        self,
+        *,
+        app: str,
+        reason: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        t0 = time.perf_counter()
+        args = {"app": app, "reason": reason}
+        transport = "streamable-http"
+        status = "ok"
+        try:
+            remote = await self._call_remote(
+                server_url=settings.mcp_device_url,
+                tool_name="launch_whitelisted_app",
+                arguments=args,
+            )
+            data = remote if isinstance(remote, dict) else {"result": remote}
+        except Exception as exc:
+            if not settings.mcp_auto_fallback_local:
+                raise
+            transport = "inprocess-fallback"
+            data = await handle_launch_whitelisted_app(app=app, reason=reason)
+
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+        trace_entry = {
+            "server": "device-probe-mcp",
+            "tool": "launch_whitelisted_app",
+            "transport": transport,
+            "status": status,
+            "duration_ms": duration_ms,
+            "args": args,
+            "result_count": 1 if data.get("launched") else 0,
+        }
+        return data, trace_entry
 
 
 mcp_client = MCPToolClient()

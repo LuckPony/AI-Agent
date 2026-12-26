@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     mcp_calendar_url: str = "http://127.0.0.1:8001/mcp"
     mcp_knowledge_url: str = "http://127.0.0.1:8002/mcp"
     mcp_workspace_url: str = "http://127.0.0.1:8003/mcp"
+    mcp_device_url: str = "http://127.0.0.1:8004/mcp"
     mcp_auto_fallback_local: bool = True
     voice_inline_fallback: bool = True
 
@@ -48,6 +49,13 @@ class Settings(BaseSettings):
     workspace_local_roots: str = ""
     briefing_window_min_minutes: int = 30
     briefing_window_max_minutes: int = 65
+
+    # V3c 跨设备只读巡检与受限白名单启动配置（部署至台式机时改 DEVICE_MCP_HOST 为 Tailscale IP）
+    device_mcp_host: str = "127.0.0.1"
+    # 格式：alias1=D:\logs\train.log;alias2=D:\logs\eval.log
+    device_experiment_logs: str = ""
+    device_default_log_alias: str = ""
+    sunlogin_exe_path: str = ""
 
     # MinIO 对象存储
     minio_endpoint: str = "127.0.0.1:9000"
@@ -98,6 +106,24 @@ class Settings(BaseSettings):
             return [default_docs]
         parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
         return [Path(p).expanduser().resolve() for p in parts]
+
+    @property
+    def device_experiment_log_map(self) -> dict[str, Path]:
+        """解析注册的实验日志别名白名单（仅用 ; 或 , 分隔，兼容 Windows 盘符冒号）。"""
+        raw = self.device_experiment_logs.strip()
+        mapping: dict[str, Path] = {}
+        if not raw:
+            return mapping
+        for entry in raw.replace(",", ";").split(";"):
+            cleaned = entry.strip()
+            if not cleaned or "=" not in cleaned:
+                continue
+            alias, path_str = cleaned.split("=", maxsplit=1)
+            alias_clean = alias.strip()
+            path_clean = path_str.strip()
+            if alias_clean and path_clean:
+                mapping[alias_clean] = Path(path_clean).expanduser().resolve()
+        return mapping
 
 
 settings = Settings()

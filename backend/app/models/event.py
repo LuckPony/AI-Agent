@@ -23,7 +23,7 @@ from app.core.database import Base
 
 
 class Event(Base):
-    """核心事件主表（强类型 TIMESTAMPTZ + 权威度/工时/版本/提醒与会前简报幂等标记）。"""
+    """核心事件主表（强类型 TIMESTAMPTZ + 权威度/工时/版本/提醒/简报与巡检绑定）。"""
 
     __tablename__ = "events"
     __table_args__ = (
@@ -89,6 +89,10 @@ class Event(Base):
     )
     briefing_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
+        nullable=True,
+    )
+    probe_log_alias: Mapped[str | None] = mapped_column(
+        String(64),
         nullable=True,
     )
 
