@@ -13,6 +13,7 @@ from app.core.logging import get_logger
 from app.core.notifier import notifier
 from app.repositories.event_repo import EventRepository
 from app.schemas.event import EventRead
+from app.services.briefing_service import generate_pre_meeting_briefing
 
 logger = get_logger(__name__)
 
@@ -29,7 +30,9 @@ async def scan_upcoming_reminders() -> int:
         repo = EventRepository(session)
         due_events = await repo.list_upcoming_for_reminder(now, window_end)
         for ev in due_events:
-            time_str = ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""
+            time_str = (
+                ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""
+            )
             loc = f" · 地点：{ev.location}" if ev.location else ""
             await notifier.dispatch(
                 event_type="reminder",
@@ -44,6 +47,29 @@ async def scan_upcoming_reminders() -> int:
 
     if sent_count > 0:
         logger.info("upcoming_reminders_sent", count=sent_count)
+    return sent_count
+
+
+async def scan_pre_meeting_briefings() -> int:
+    """每分钟扫描未来 30~65 分钟即将开始的重要日程，自动生成三源会前作战简报卡片。"""
+    now = get_now()
+    window_start = now + timedelta(minutes=settings.briefing_window_min_minutes)
+    window_end = now + timedelta(minutes=settings.briefing_window_max_minutes)
+    sent_count = 0
+
+    async with AsyncSessionLocal() as session:
+        repo = EventRepository(session)
+        due_events = await repo.list_upcoming_for_briefing(window_start, window_end)
+        for ev in due_events:
+            try:
+                await generate_pre_meeting_briefing(ev.id, dispatch_notification=True)
+                await repo.mark_briefing_sent(ev, now)
+                sent_count += 1
+            except Exception as exc:
+                logger.warning("pre_meeting_briefing_failed", event_id=str(ev.id), error=str(exc))
+
+    if sent_count > 0:
+        logger.info("pre_meeting_briefings_sent", count=sent_count)
     return sent_count
 
 
@@ -94,6 +120,13 @@ def start_scheduler() -> None:
         scan_upcoming_reminders,
         trigger=IntervalTrigger(seconds=60),
         id="scan_upcoming_reminders",
+        replace_existing=True,
+        max_instances=1,
+    )
+    scheduler.add_job(
+        scan_pre_meeting_briefings,
+        trigger=IntervalTrigger(seconds=60),
+        id="scan_pre_meeting_briefings",
         replace_existing=True,
         max_instances=1,
     )
