@@ -64,14 +64,22 @@ class ContentHashRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def find_and_touch(self, content_hash: str) -> tuple[ContentHashRecord, Event] | None:
-        stmt = select(ContentHashRecord).where(ContentHashRecord.content_hash == content_hash)
+    async def find_and_touch(
+        self,
+        content_hash: str,
+        *,
+        owner_username: str = "admin",
+    ) -> tuple[ContentHashRecord, Event] | None:
+        stmt = select(ContentHashRecord).where(
+            ContentHashRecord.owner_username == owner_username,
+            ContentHashRecord.content_hash == content_hash,
+        )
         record = (await self._session.execute(stmt)).scalar_one_or_none()
         if record is None or record.event_id is None:
             return None
 
         event = await self._session.get(Event, record.event_id)
-        if event is None:
+        if event is None or event.owner_username != owner_username:
             return None
 
         record.hit_count += 1
@@ -87,8 +95,12 @@ class ContentHashRepository:
         source_type: str,
         event_id: uuid.UUID,
         raw_preview: str,
+        owner_username: str = "admin",
     ) -> ContentHashRecord:
-        stmt = select(ContentHashRecord).where(ContentHashRecord.content_hash == content_hash)
+        stmt = select(ContentHashRecord).where(
+            ContentHashRecord.owner_username == owner_username,
+            ContentHashRecord.content_hash == content_hash,
+        )
         existing = (await self._session.execute(stmt)).scalar_one_or_none()
         if existing is not None:
             existing.event_id = event_id
@@ -99,6 +111,7 @@ class ContentHashRepository:
             return existing
 
         record = ContentHashRecord(
+            owner_username=owner_username,
             content_hash=content_hash,
             source_type=source_type,
             event_id=event_id,
@@ -184,8 +197,10 @@ class TraceRepository:
         final_action: str,
         event_id: uuid.UUID | None,
         duration_ms: float,
+        owner_username: str = "admin",
     ) -> AgentTrace:
         trace = AgentTrace(
+            owner_username=owner_username,
             request_id=request_id,
             user_input_preview=user_input_preview[:300],
             content_hash=content_hash,
@@ -208,7 +223,15 @@ class TraceRepository:
         await self._session.refresh(trace)
         return trace
 
-    async def list_recent(self, limit: int = 30) -> list[AgentTrace]:
-        stmt = select(AgentTrace).order_by(desc(AgentTrace.created_at)).limit(limit)
+    async def list_recent(
+        self,
+        limit: int = 30,
+        *,
+        owner_username: str | None = None,
+    ) -> list[AgentTrace]:
+        stmt = select(AgentTrace)
+        if owner_username is not None:
+            stmt = stmt.where(AgentTrace.owner_username == owner_username)
+        stmt = stmt.order_by(desc(AgentTrace.created_at)).limit(limit)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())

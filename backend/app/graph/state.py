@@ -7,6 +7,7 @@ class AgentState(TypedDict, total=False):
     # 输入层（全部保持可 JSON 序列化，适配 langgraph-checkpoint-postgres）
     request_id: str
     thread_id: str
+    owner_username: str
     user_text: str
     image_base64: str | None
     image_mime: str | None

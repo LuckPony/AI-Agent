@@ -1,0 +1,690 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BarChart3, CalendarDays, MessageCircle, User } from "lucide-react";
+import {
+  applyCapacityPlanA,
+  applyRolloverAction,
+  createEventReflection,
+  fetchEvents,
+  fetchTodayRollover,
+  fetchUserProfile,
+  fetchWeeklyAnalytics,
+  fetchWeeklyPlan,
+  generateWeeklyReport,
+  launchWhitelistedApp,
+  requestCommunicationDraft,
+  resumeApprovalStream,
+  streamChat,
+  subscribeNotifications,
+  triggerEventBriefing,
+  updateUserProfile,
+  uploadVoiceNote,
+} from "../api/chat";
+import { LoginView } from "../components/LoginView";
+import { ReflectionModal } from "../components/ReflectionModal";
+import { useAppStore } from "../store/useAppStore";
+import type {
+  ApprovalDecision,
+  BriefingCardPayload,
+  CapacityTradeoffProposal,
+  DeviceProbePayload,
+  EventRecord,
+  PendingApproval,
+  RolloverAction,
+  RolloverPayload,
+  WeeklyReportResponse,
+} from "../types";
+import { UserAnalyticsTab } from "./user/UserAnalyticsTab";
+import { UserChatTab } from "./user/UserChatTab";
+import { UserProfileTab } from "./user/UserProfileTab";
+import { UserWeeklyTab } from "./user/UserWeeklyTab";
+
+type UserTabKey = "chat" | "weekly" | "analytics" | "profile";
+
+export function UserAppShell() {
+  const queryClient = useQueryClient();
+
+  const token = useAppStore((s) => s.token);
+  const messages = useAppStore((s) => s.messages);
+  const notifConnected = useAppStore((s) => s.notifConnected);
+  const addMessage = useAppStore((s) => s.addMessage);
+  const updateMessage = useAppStore((s) => s.updateMessage);
+  const setNotifConnected = useAppStore((s) => s.setNotifConnected);
+  const clearAuth = useAppStore((s) => s.clearAuth);
+
+  const [activeTab, setActiveTab] = useState<UserTabKey>("chat");
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [analyticsWeekOffset, setAnalyticsWeekOffset] = useState(0);
+  const [weeklyReport, setWeeklyReport] = useState<WeeklyReportResponse | null>(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [applyingPlanA, setApplyingPlanA] = useState(false);
+
+  const [isSending, setIsSending] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [rolloverBusyId, setRolloverBusyId] = useState<string | null>(null);
+  const [reportBusyMsgId, setReportBusyMsgId] = useState<string | null>(null);
+  const [planABusyDate, setPlanABusyDate] = useState<string | null>(null);
+  const [launchingSunlogin, setLaunchingSunlogin] = useState(false);
+  const [reflectTarget, setReflectTarget] = useState<EventRecord | null>(null);
+  const [reflectBusy, setReflectBusy] = useState(false);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordStartRef = useRef<number>(0);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const voiceJobToMsgRef = useRef<Map<string, string>>(new Map());
+  const pendingVoiceResultsRef = useRef<
+    Map<string, { status: string; transcript: string; errorMessage: string }>
+  >(new Map());
+
+  const { data: profile = null, refetch: refetchProfile } = useQuery({
+    queryKey: ["user-profile"],
+    queryFn: fetchUserProfile,
+    enabled: Boolean(token),
+  });
+
+  const { data: events = [] } = useQuery({
+    queryKey: ["events"],
+    queryFn: fetchEvents,
+    enabled: Boolean(token),
+  });
+
+  const { data: weeklyPlan = null } = useQuery({
+    queryKey: ["weekly-plan", weekOffset],
+    queryFn: () => fetchWeeklyPlan(weekOffset),
+    enabled: Boolean(token),
+  });
+
+  const { data: analytics = null } = useQuery({
+    queryKey: ["weekly-analytics", analyticsWeekOffset],
+    queryFn: () => fetchWeeklyAnalytics(analyticsWeekOffset),
+    enabled: Boolean(token) && activeTab === "analytics",
+  });
+
+  const dispatchAssistantTurn = async (textToSend: string, imageFile: File | null) => {
+    const assistantMsgId = crypto.randomUUID();
+    addMessage({
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      activeNode: "dedup_node",
+      isStreaming: true,
+    });
+    setIsSending(true);
+
+    try {
+      await streamChat(textToSend, imageFile, {
+        onNode: (node) => updateMessage(assistantMsgId, (m) => ({ ...m, activeNode: node })),
+        onDelta: (chunk) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, content: m.content + chunk })),
+        onEventCreated: (event) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+          queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+          queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+        },
+        onWeeklyPlan: (plan) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan })),
+        onKnowledgeRecalled: (items) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, recalledKnowledge: items })),
+        onDeviceProbe: (probe) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, deviceProbe: probe })),
+        onAnalyticsCard: (card) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, analyticsCard: card })),
+        onWeeklyReportCard: (rep) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyReportCard: rep }));
+          setWeeklyReport(rep);
+        },
+        onCommunicationDraft: (draft) =>
+          updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft })),
+        onApprovalRequired: (approval) =>
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            content: m.content || "为你整理了两个方案，请确认：",
+            pendingApproval: approval,
+          })),
+        onDone: ({ metrics }) => {
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            metrics,
+          }));
+        },
+        onError: (errMsg) =>
+          updateMessage(assistantMsgId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            error: errMsg,
+            content: m.content || `处理失败：${errMsg}`,
+          })),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络请求失败";
+      updateMessage(assistantMsgId, (m) => ({
+        ...m,
+        activeNode: null,
+        isStreaming: false,
+        error: msg,
+        content: `请求失败：${msg}`,
+      }));
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const applyVoiceTranscriptRef = useRef<
+    (jobId: string, status: string, transcript: string, errorMessage: string) => void
+  >(() => {});
+
+  applyVoiceTranscriptRef.current = (jobId, status, transcript, errorMessage) => {
+    const msgId = voiceJobToMsgRef.current.get(jobId);
+    if (!msgId) {
+      pendingVoiceResultsRef.current.set(jobId, { status, transcript, errorMessage });
+      return;
+    }
+    voiceJobToMsgRef.current.delete(jobId);
+
+    if (status === "completed" && transcript) {
+      updateMessage(msgId, (m) => ({
+        ...m,
+        content: transcript,
+        voiceNote: m.voiceNote ? { ...m.voiceNote, status: "done", transcript } : null,
+      }));
+      void dispatchAssistantTurn(transcript, null);
+    } else {
+      updateMessage(msgId, (m) => ({
+        ...m,
+        voiceNote: m.voiceNote
+          ? { ...m.voiceNote, status: "failed", error: errorMessage || "语音识别失败" }
+          : null,
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    subscribeNotifications(controller.signal, setNotifConnected, (notif) => {
+      if (notif.event_type === "rollover" && notif.payload) {
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `今日尚有未完成事项：\n${notif.body}`,
+          rolloverCard: notif.payload as unknown as RolloverPayload,
+        });
+      } else if (notif.event_type === "briefing" && notif.payload) {
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: notif.title,
+          briefingCard: notif.payload as unknown as BriefingCardPayload,
+        });
+      } else if (notif.event_type === "voice_transcribed" && notif.payload) {
+        const jobId = String(notif.payload.job_id ?? "");
+        const status = String(notif.payload.status ?? "");
+        const transcript = String(notif.payload.transcript ?? "").trim();
+        const errorMessage = String(notif.payload.error_message ?? notif.body ?? "");
+        if (jobId) applyVoiceTranscriptRef.current(jobId, status, transcript, errorMessage);
+      } else {
+        const attachedProbe = notif.payload?.device_probe as DeviceProbePayload | undefined;
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `${notif.title}\n${notif.body}`,
+          deviceProbe: attachedProbe ?? null,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+    });
+    return () => controller.abort();
+  }, [token, setNotifConnected, addMessage, queryClient]);
+
+  if (!token) {
+    return <LoginView />;
+  }
+
+  const handleSendText = (text: string, image: File | null, previewUrl: string | null) => {
+    addMessage({
+      id: crypto.randomUUID(),
+      role: "user",
+      content: text || "（发送了一张图片）",
+      imagePreviewUrl: previewUrl ?? undefined,
+    });
+    void dispatchAssistantTurn(text, image);
+  };
+
+  const handlePlayVoice = (msgId: string, audioUrl?: string) => {
+    if (!audioUrl) return;
+    if (playingVoiceId === msgId && audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      setPlayingVoiceId(null);
+      return;
+    }
+    audioPlayerRef.current?.pause();
+    const audio = new Audio(audioUrl);
+    audioPlayerRef.current = audio;
+    setPlayingVoiceId(msgId);
+    audio.onended = () => setPlayingVoiceId(null);
+    audio.onerror = () => setPlayingVoiceId(null);
+    void audio.play().catch(() => setPlayingVoiceId(null));
+  };
+
+  const handleToggleVoice = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      alert("当前浏览器不支持录音，请使用新版 Chrome / Edge / Safari。");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recordStartRef.current = Date.now();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        if (audioBlob.size === 0) return;
+        const durationSeconds = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+        const audioUrl = URL.createObjectURL(audioBlob);
+        const voiceMsgId = crypto.randomUUID();
+        addMessage({
+          id: voiceMsgId,
+          role: "user",
+          content: "",
+          voiceNote: { durationSeconds, audioUrl, status: "processing" },
+        });
+        try {
+          const job = await uploadVoiceNote(audioBlob, "voice.webm", "chat");
+          voiceJobToMsgRef.current.set(job.id, voiceMsgId);
+          const early = pendingVoiceResultsRef.current.get(job.id);
+          if (early) {
+            pendingVoiceResultsRef.current.delete(job.id);
+            applyVoiceTranscriptRef.current(job.id, early.status, early.transcript, early.errorMessage);
+          }
+        } catch (err) {
+          updateMessage(voiceMsgId, (m) => ({
+            ...m,
+            voiceNote: m.voiceNote
+              ? { ...m.voiceNote, status: "failed", error: err instanceof Error ? err.message : "上传失败" }
+              : null,
+          }));
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+    } catch {
+      alert("无法访问麦克风，请检查浏览器权限。");
+    }
+  };
+
+  const handleApprovalDecision = async (
+    msgId: string,
+    approval: PendingApproval,
+    decision: ApprovalDecision
+  ) => {
+    if (approvalBusyId) return;
+    setApprovalBusyId(msgId);
+    const followUpId = crypto.randomUUID();
+    addMessage({
+      id: followUpId,
+      role: "assistant",
+      content: "",
+      activeNode: "persist_node",
+      isStreaming: true,
+    });
+    try {
+      await resumeApprovalStream(approval.thread_id, approval.checkpoint_id, decision, {
+        onNode: (node) => updateMessage(followUpId, (m) => ({ ...m, activeNode: node })),
+        onDelta: (chunk) =>
+          updateMessage(followUpId, (m) => ({ ...m, content: m.content + chunk })),
+        onEventCreated: (ev) =>
+          updateMessage(followUpId, (m) => ({ ...m, eventCreated: ev })),
+        onCommunicationDraft: (draft) =>
+          updateMessage(followUpId, (m) => ({ ...m, communicationDraft: draft })),
+        onDone: ({ metrics }) => {
+          updateMessage(msgId, (m) => ({
+            ...m,
+            pendingApproval: m.pendingApproval
+              ? { ...m.pendingApproval, resolvedDecision: decision }
+              : null,
+          }));
+          updateMessage(followUpId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            metrics,
+          }));
+          queryClient.invalidateQueries({ queryKey: ["events"] });
+          queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+          queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+        },
+        onError: (errMsg) =>
+          updateMessage(followUpId, (m) => ({
+            ...m,
+            activeNode: null,
+            isStreaming: false,
+            content: `处理失败：${errMsg}`,
+          })),
+      });
+    } catch (err) {
+      updateMessage(followUpId, (m) => ({
+        ...m,
+        activeNode: null,
+        isStreaming: false,
+        content: err instanceof Error ? err.message : "审批提交失败",
+      }));
+    } finally {
+      setApprovalBusyId(null);
+    }
+  };
+
+  const handleOpenRollover = async () => {
+    try {
+      const rollover = await fetchTodayRollover();
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content:
+          rollover.unfinished_count > 0
+            ? `今天还有 ${rollover.unfinished_count} 项未完成，可一键顺延或核销：`
+            : "今天的安排全部完成了！",
+        rolloverCard: rollover,
+      });
+      setActiveTab("chat");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "加载提醒失败");
+    }
+  };
+
+  const handleRolloverAction = async (
+    msgId: string,
+    eventId: string,
+    action: RolloverAction
+  ) => {
+    setRolloverBusyId(eventId);
+    try {
+      await applyRolloverAction(eventId, action);
+      updateMessage(msgId, (m) => {
+        if (!m.rolloverCard) return m;
+        const remaining = m.rolloverCard.events.filter((e) => e.id !== eventId);
+        return {
+          ...m,
+          rolloverCard: {
+            ...m.rolloverCard,
+            unfinished_count: remaining.length,
+            events: remaining,
+          },
+        };
+      });
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+    } finally {
+      setRolloverBusyId(null);
+    }
+  };
+
+  const handleCompleteEvent = async (eventId: string) => {
+    await applyRolloverAction(eventId, "complete");
+    queryClient.invalidateQueries({ queryKey: ["events"] });
+    queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+    queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+  };
+
+  const handleOpenBriefing = async (ev: EventRecord) => {
+    setActiveTab("chat");
+    const briefing = await triggerEventBriefing(ev.id, false);
+    addMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: `为你准备好了「${ev.title}」的会前简报：`,
+      briefingCard: briefing,
+    });
+  };
+
+  const handleDraftForEvent = async (ev: EventRecord) => {
+    setActiveTab("chat");
+    const draft = await requestCommunicationDraft({
+      event_id: ev.id,
+      audience: ev.authority_level === "high" ? "导师" : "同事/伙伴",
+      scenario: "因日程临时冲突，希望协商微调时间",
+      proposed_time: ev.start_time,
+    });
+    addMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: `为你起草了「${ev.title}」的沟通文案（请核对后手动发送）：`,
+      communicationDraft: draft,
+    });
+  };
+
+  const handleSubmitReflection = async (payload: {
+    summary: string;
+    open_issues: string[];
+    actual_minutes: number | null;
+    category: string;
+  }) => {
+    if (!reflectTarget) return;
+    setReflectBusy(true);
+    try {
+      await createEventReflection(reflectTarget.id, payload);
+      const title = reflectTarget.title;
+      setReflectTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已保存「${title}」的复盘与实际耗时（${payload.actual_minutes ?? "未填"}m），后续排期会自动参考。`,
+      });
+      setActiveTab("chat");
+    } finally {
+      setReflectBusy(false);
+    }
+  };
+
+  const handleLaunchSunlogin = async () => {
+    if (launchingSunlogin) return;
+    setLaunchingSunlogin(true);
+    try {
+      const res = await launchWhitelistedApp("sunlogin", "用户在手机端发起远程协助");
+      addMessage({ id: crypto.randomUUID(), role: "assistant", content: res.message });
+      setActiveTab("chat");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "启动失败");
+    } finally {
+      setLaunchingSunlogin(false);
+    }
+  };
+
+  const handleGenerateChatReport = async (msgId: string, offset: number) => {
+    setReportBusyMsgId(msgId);
+    try {
+      const rep = await generateWeeklyReport(offset);
+      updateMessage(msgId, (m) => ({ ...m, weeklyReportCard: rep }));
+      setWeeklyReport(rep);
+    } finally {
+      setReportBusyMsgId(null);
+    }
+  };
+
+  const handleApplyChatPlanA = async (msgId: string, proposal: CapacityTradeoffProposal) => {
+    setPlanABusyDate(proposal.target_date);
+    try {
+      const res = await applyCapacityPlanA(proposal.target_date, proposal.plan_a_defer_items);
+      const refreshed = await fetchWeeklyAnalytics(0);
+      updateMessage(msgId, (m) => ({
+        ...m,
+        analyticsCard: refreshed,
+        communicationDraft: res.communication_draft ?? m.communicationDraft,
+      }));
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+    } finally {
+      setPlanABusyDate(null);
+    }
+  };
+
+  const handleGenerateTabReport = async () => {
+    setLoadingReport(true);
+    try {
+      const rep = await generateWeeklyReport(analyticsWeekOffset);
+      setWeeklyReport(rep);
+    } finally {
+      setLoadingReport(false);
+    }
+  };
+
+  const handleApplyTabPlanA = async (proposal: CapacityTradeoffProposal) => {
+    setApplyingPlanA(true);
+    try {
+      const res = await applyCapacityPlanA(proposal.target_date, proposal.plan_a_defer_items);
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+      if (res.communication_draft) {
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `已按方案 A 顺延 ${res.updated_count} 项低优事项，并为你起草了沟通文案：`,
+          communicationDraft: res.communication_draft,
+        });
+        setActiveTab("chat");
+      }
+    } finally {
+      setApplyingPlanA(false);
+    }
+  };
+
+  const navItems: Array<{ key: UserTabKey; label: string; icon: typeof MessageCircle }> = [
+    { key: "chat", label: "会话助手", icon: MessageCircle },
+    { key: "weekly", label: "周计划", icon: CalendarDays },
+    { key: "analytics", label: "智能分析", icon: BarChart3 },
+    { key: "profile", label: "我的", icon: User },
+  ];
+
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-[#EEF0F4]">
+      <div className="flex h-full w-full max-w-[460px] flex-col overflow-hidden bg-[#F7F8FA] shadow-2xl shadow-slate-300/60 sm:h-[calc(100%-24px)] sm:rounded-[32px] sm:border sm:border-slate-200/90">
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {activeTab === "chat" && (
+            <UserChatTab
+              messages={messages}
+              isSending={isSending}
+              isRecording={isRecording}
+              playingVoiceId={playingVoiceId}
+              notifConnected={notifConnected}
+              approvalBusyId={approvalBusyId}
+              rolloverBusyId={rolloverBusyId}
+              reportBusyMsgId={reportBusyMsgId}
+              planABusyDate={planABusyDate}
+              launchingSunlogin={launchingSunlogin}
+              onSendText={handleSendText}
+              onToggleVoice={handleToggleVoice}
+              onPlayVoice={handlePlayVoice}
+              onOpenRollover={handleOpenRollover}
+              onApprovalDecision={handleApprovalDecision}
+              onRolloverAction={handleRolloverAction}
+              onGenerateReport={handleGenerateChatReport}
+              onApplyPlanA={handleApplyChatPlanA}
+              onLaunchSunlogin={handleLaunchSunlogin}
+              onSwitchToWeekly={() => setActiveTab("weekly")}
+            />
+          )}
+
+          {activeTab === "weekly" && (
+            <UserWeeklyTab
+              plan={weeklyPlan}
+              dailyCapacityMinutes={profile?.daily_capacity_minutes ?? 480}
+              weekOffset={weekOffset}
+              onChangeWeek={setWeekOffset}
+              onAddEventViaChat={() => setActiveTab("chat")}
+              onCompleteEvent={handleCompleteEvent}
+              onOpenBriefing={handleOpenBriefing}
+              onOpenReflection={setReflectTarget}
+              onDraftForEvent={handleDraftForEvent}
+            />
+          )}
+
+          {activeTab === "analytics" && (
+            <UserAnalyticsTab
+              analytics={analytics}
+              report={weeklyReport}
+              weekOffset={analyticsWeekOffset}
+              loadingReport={loadingReport}
+              applyingPlanA={applyingPlanA}
+              onChangeWeek={(offset) => {
+                setAnalyticsWeekOffset(offset);
+                setWeeklyReport(null);
+              }}
+              onGenerateReport={handleGenerateTabReport}
+              onApplyPlanA={handleApplyTabPlanA}
+            />
+          )}
+
+          {activeTab === "profile" && (
+            <UserProfileTab
+              profile={profile}
+              events={events}
+              onRefreshProfile={() => refetchProfile()}
+              onSavePreferences={async (payload) => {
+                await updateUserProfile(payload);
+                await refetchProfile();
+                queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+              }}
+              onLaunchSunlogin={handleLaunchSunlogin}
+              onOpenReflection={setReflectTarget}
+              onLogout={clearAuth}
+            />
+          )}
+        </div>
+
+        {/* 毛玻璃固定四键底栏 */}
+        <nav className="grid shrink-0 grid-cols-4 border-t border-[#E5E7EB]/80 bg-white/90 px-2 pb-2 pt-2 backdrop-blur-md">
+          {navItems.map(({ key, label, icon: Icon }) => {
+            const active = activeTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`flex flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-medium transition ${
+                  active ? "text-[#2563EB]" : "text-[#6B7280] hover:text-[#111827]"
+                }`}
+              >
+                <Icon className={`h-5 w-5 ${active ? "stroke-[2.3]" : "stroke-[1.7]"}`} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <ReflectionModal
+          event={reflectTarget}
+          busy={reflectBusy}
+          onSubmit={handleSubmitReflection}
+          onClose={() => setReflectTarget(null)}
+        />
+      </div>
+    </div>
+  );
+}

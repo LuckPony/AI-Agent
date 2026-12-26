@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
+from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.schemas.device import (
     DeviceLaunchRequest,
     DeviceLaunchResponse,
@@ -28,14 +29,25 @@ router = APIRouter(prefix="/api", tags=["device-probe-v3c"])
 async def probe_device(
     log_alias: str | None = Query(default=None, max_length=64),
     tail_lines: int = Query(default=40, ge=5, le=120),
-    _current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+    current_user: str = Depends(get_current_user),
 ) -> DeviceProbeResponse:
     """经 device-probe-mcp 只读拉取 GPU/进程状态及可选注册别名的实验日志末尾。"""
     mcp_calls: list[dict[str, Any]] = []
     status_data, status_trace = await mcp_client.probe_device_status()
     mcp_calls.append(status_trace)
 
-    chosen_alias = (log_alias or settings.device_default_log_alias).strip() or None
+    user_default_alias = ""
+    user = await UserRepository(session).get_by_username(current_user)
+    if user is not None:
+        dev_int = await IntegrationRepository(session).get_by_provider(user.id, "device_probe")
+        if dev_int is not None and dev_int.is_enabled:
+            user_default_alias = str((dev_int.config_json or {}).get("default_log_alias") or "")
+
+    fallback_alias = (
+        settings.device_default_log_alias if current_user == settings.admin_username else ""
+    )
+    chosen_alias = (log_alias or user_default_alias or fallback_alias).strip() or None
     log_tail = ""
     has_error = False
     error_summary = ""
@@ -99,11 +111,11 @@ async def bind_event_probe_alias(
     event_id: UUID,
     payload: EventProbeBindingRequest,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> EventRead:
     """为科研/实验类事件绑定或解绑只读日志检查器别名（提醒前自动附带巡检摘要）。"""
     repo = EventRepository(session)
-    ev = await repo.get_by_id(event_id)
+    ev = await repo.get_by_id(event_id, owner_username=current_user)
     if ev is None:
         raise HTTPException(status_code=404, detail="未找到指定日程。")
 

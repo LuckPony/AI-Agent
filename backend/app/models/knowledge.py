@@ -60,12 +60,21 @@ class VoiceJob(Base):
     """ARQ 异步语音转写任务表（追踪 MinIO 音频存证与 ASR 转写状态）。"""
 
     __tablename__ = "voice_jobs"
-    __table_args__ = (Index("idx_voice_jobs_status_created", "status", "created_at"),)
+    __table_args__ = (
+        Index("idx_voice_jobs_status_created", "status", "created_at"),
+        Index("idx_voice_jobs_owner_created", "owner_username", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
+    )
+    owner_username: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="admin",
+        server_default=text("'admin'"),
     )
     object_key: Mapped[str] = mapped_column(Text, nullable=False)
     filename: Mapped[str | None] = mapped_column(String(255), nullable=True)

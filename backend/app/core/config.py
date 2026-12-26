@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     daily_capacity_minutes: int = 480
     capacity_overload_warn_ratio: float = 0.85
 
+    # Phase A 多租户主加密密钥（生产请配置 32+ 字符随机值）
+    master_encryption_key: str = ""
+
     # MinIO 对象存储
     minio_endpoint: str = "127.0.0.1:9000"
     minio_public_endpoint: str = "127.0.0.1:9000"

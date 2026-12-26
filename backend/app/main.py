@@ -20,6 +20,7 @@ from app.api.routes import (
     traces,
     workspace,
 )
+from app.api.routes import settings as settings_route
 from app.core.checkpointer import close_checkpointer, init_checkpointer
 from app.core.config import settings
 from app.core.database import dispose_engine
@@ -112,3 +113,4 @@ app.include_router(knowledge.router)
 app.include_router(workspace.router)
 app.include_router(device.router)
 app.include_router(analytics.router)
+app.include_router(settings_route.router)

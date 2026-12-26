@@ -46,10 +46,10 @@ async def _to_event_read(row: Event) -> EventRead:
 async def list_events(
     limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> EventListResponse:
     repo = EventRepository(session)
-    rows = await repo.list_events(limit=limit)
+    rows = await repo.list_events(limit=limit, owner_username=current_user)
     items = [await _to_event_read(row) for row in rows]
     return EventListResponse(events=items)
 
@@ -68,7 +68,7 @@ async def update_event(
     event_repo = EventRepository(session)
     ledger_repo = LedgerRepository(session)
 
-    event = await event_repo.get_by_id(event_id)
+    event = await event_repo.get_by_id(event_id, owner_username=current_user)
     if event is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
 
@@ -105,10 +105,10 @@ async def update_event(
 async def get_event_dependencies(
     event_id: UUID,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> DependencyListResponse:
     repo = EventRepository(session)
-    event = await repo.get_by_id(event_id)
+    event = await repo.get_by_id(event_id, owner_username=current_user)
     if event is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
 
@@ -129,7 +129,9 @@ async def get_event_dependencies(
         eff_end = event.end_time or (
             event.start_time + timedelta(minutes=event.estimated_minutes)
         )
-        downstream_blocked = await repo.find_blocked_downstream(event.id, eff_end)
+        downstream_blocked = await repo.find_blocked_downstream(
+            event.id, eff_end, owner_username=current_user
+        )
 
     return DependencyListResponse(
         event_id=event.id,
@@ -143,11 +145,11 @@ async def add_event_dependency(
     event_id: UUID,
     payload: DependencyCreateRequest,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> DependencyRead:
     repo = EventRepository(session)
-    event = await repo.get_by_id(event_id)
-    upstream = await repo.get_by_id(payload.depends_on_event_id)
+    event = await repo.get_by_id(event_id, owner_username=current_user)
+    upstream = await repo.get_by_id(payload.depends_on_event_id, owner_username=current_user)
     if event is None or upstream is None:
         raise HTTPException(status_code=404, detail="事件或前置依赖事件不存在。")
     if event.id == upstream.id:
@@ -169,12 +171,12 @@ async def add_event_dependency(
 async def get_event_ledger(
     event_id: UUID,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> LedgerHistoryResponse:
     event_repo = EventRepository(session)
     ledger_repo = LedgerRepository(session)
 
-    event = await event_repo.get_by_id(event_id)
+    event = await event_repo.get_by_id(event_id, owner_username=current_user)
     if event is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
 
@@ -206,7 +208,7 @@ async def undo_event_version(
     event_repo = EventRepository(session)
     ledger_repo = LedgerRepository(session)
 
-    event = await event_repo.get_by_id(event_id)
+    event = await event_repo.get_by_id(event_id, owner_username=current_user)
     if event is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
 

@@ -104,6 +104,7 @@ class ReflectionRepository:
         category: str | None = None,
         days_back: int = 90,
         top_k: int = 3,
+        owner_username: str | None = None,
     ) -> list[dict[str, Any]]:
         """pgvector 余弦相似度 + 元数据硬过滤 + 关键词混合加权检索。"""
         cutoff = get_now() - timedelta(days=days_back)
@@ -117,6 +118,8 @@ class ReflectionRepository:
                 EventReflection.created_at >= cutoff,
             )
         )
+        if owner_username is not None:
+            stmt = stmt.where(Event.owner_username == owner_username)
         if event_id is not None:
             stmt = stmt.where(EventReflection.event_id == event_id)
         if category:
@@ -168,8 +171,10 @@ class VoiceJobRepository:
         content_type: str,
         mode: str = "chat",
         event_id: uuid.UUID | None = None,
+        owner_username: str = "admin",
     ) -> VoiceJob:
         job = VoiceJob(
+            owner_username=owner_username,
             object_key=object_key,
             filename=filename,
             content_type=content_type,
@@ -182,8 +187,16 @@ class VoiceJobRepository:
         await self._session.refresh(job)
         return job
 
-    async def get_by_id(self, job_id: uuid.UUID) -> VoiceJob | None:
-        return await self._session.get(VoiceJob, job_id)
+    async def get_by_id(
+        self,
+        job_id: uuid.UUID,
+        *,
+        owner_username: str | None = None,
+    ) -> VoiceJob | None:
+        job = await self._session.get(VoiceJob, job_id)
+        if job is not None and owner_username is not None and job.owner_username != owner_username:
+            return None
+        return job
 
     async def mark_processing(self, job: VoiceJob) -> VoiceJob:
         job.status = "processing"

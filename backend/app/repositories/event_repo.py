@@ -68,13 +68,30 @@ class EventRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_by_id(self, event_id: uuid.UUID) -> Event | None:
-        return await self._session.get(Event, event_id)
+    async def get_by_id(
+        self,
+        event_id: uuid.UUID,
+        *,
+        owner_username: str | None = None,
+    ) -> Event | None:
+        ev = await self._session.get(Event, event_id)
+        if ev is not None and owner_username is not None and ev.owner_username != owner_username:
+            return None
+        return ev
 
-    async def find_latest_by_title(self, title: str) -> Event | None:
+    async def find_latest_by_title(
+        self,
+        title: str,
+        *,
+        owner_username: str = "admin",
+    ) -> Event | None:
         stmt = (
             select(Event)
-            .where(Event.title.ilike(f"%{title.strip()}%"), Event.status != "cancelled")
+            .where(
+                Event.owner_username == owner_username,
+                Event.title.ilike(f"%{title.strip()}%"),
+                Event.status != "cancelled",
+            )
             .order_by(desc(Event.updated_at))
             .limit(1)
         )
@@ -84,6 +101,7 @@ class EventRepository:
         self,
         *,
         title: str,
+        owner_username: str = "admin",
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         location: str | None = None,
@@ -96,6 +114,7 @@ class EventRepository:
         estimated_minutes: int = 60,
     ) -> Event:
         event = Event(
+            owner_username=owner_username,
             title=title,
             start_time=start_time,
             end_time=end_time,
@@ -126,8 +145,16 @@ class EventRepository:
         await self._session.refresh(event)
         return event
 
-    async def list_events(self, limit: int = 50) -> list[Event]:
-        stmt = select(Event).order_by(desc(Event.created_at)).limit(limit)
+    async def list_events(
+        self,
+        limit: int = 50,
+        *,
+        owner_username: str | None = None,
+    ) -> list[Event]:
+        stmt = select(Event)
+        if owner_username is not None:
+            stmt = stmt.where(Event.owner_username == owner_username)
+        stmt = stmt.order_by(desc(Event.created_at)).limit(limit)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
@@ -135,10 +162,13 @@ class EventRepository:
         self,
         start_dt: datetime,
         end_dt: datetime,
+        *,
+        owner_username: str = "admin",
     ) -> list[Event]:
         stmt = (
             select(Event)
             .where(
+                Event.owner_username == owner_username,
                 Event.status != "cancelled",
                 Event.start_time.is_not(None),
                 Event.start_time >= start_dt,
@@ -154,6 +184,8 @@ class EventRepository:
         start_dt: datetime,
         end_dt: datetime,
         exclude_event_id: uuid.UUID | None = None,
+        *,
+        owner_username: str = "admin",
     ) -> list[Event]:
         """确定性 SQL 时间区间重叠检测：start_a < end_b AND end_a > start_b。"""
         effective_end = func.coalesce(
@@ -161,6 +193,7 @@ class EventRepository:
             Event.start_time + func.make_interval(0, 0, 0, 0, 0, Event.estimated_minutes, 0),
         )
         stmt = select(Event).where(
+            Event.owner_username == owner_username,
             Event.status.notin_(["cancelled", "done"]),
             Event.start_time.is_not(None),
             Event.start_time < end_dt,
@@ -176,12 +209,16 @@ class EventRepository:
         self,
         desired_start: datetime,
         duration_minutes: int,
+        *,
+        owner_username: str = "admin",
     ) -> datetime:
         """从目标时间往后按 30 分钟步长探测第一个无冲突空闲时段（最多向后探 24 小时）。"""
         candidate = desired_start + timedelta(minutes=30)
         for _ in range(48):
             cand_end = candidate + timedelta(minutes=duration_minutes)
-            overlaps = await self.find_overlapping_events(candidate, cand_end)
+            overlaps = await self.find_overlapping_events(
+                candidate, cand_end, owner_username=owner_username
+            )
             if not overlaps:
                 return candidate
             candidate += timedelta(minutes=30)
@@ -227,6 +264,8 @@ class EventRepository:
         self,
         root_event_id: uuid.UUID,
         new_upstream_end: datetime,
+        *,
+        owner_username: str = "admin",
     ) -> list[dict[str, Any]]:
         deps = list((await self._session.execute(select(EventDependency))).scalars().all())
         if not deps:
@@ -235,7 +274,10 @@ class EventRepository:
         active_events = list(
             (
                 await self._session.execute(
-                    select(Event).where(Event.status.notin_(["cancelled", "done"]))
+                    select(Event).where(
+                        Event.owner_username == owner_username,
+                        Event.status.notin_(["cancelled", "done"]),
+                    )
                 )
             )
             .scalars()
@@ -258,10 +300,16 @@ class EventRepository:
             events_by_id=events_map,
         )
 
-    async def list_unscheduled_active(self, limit: int = 30) -> list[Event]:
+    async def list_unscheduled_active(
+        self,
+        limit: int = 30,
+        *,
+        owner_username: str = "admin",
+    ) -> list[Event]:
         stmt = (
             select(Event)
             .where(
+                Event.owner_username == owner_username,
                 Event.status.notin_(["cancelled", "done"]),
                 Event.start_time.is_(None),
             )
@@ -323,10 +371,13 @@ class EventRepository:
         self,
         day_start: datetime,
         day_end: datetime,
+        *,
+        owner_username: str = "admin",
     ) -> list[Event]:
         stmt = (
             select(Event)
             .where(
+                Event.owner_username == owner_username,
                 Event.status.in_(["pending", "in_progress", "blocked"]),
                 Event.start_time.is_not(None),
                 Event.start_time >= day_start,

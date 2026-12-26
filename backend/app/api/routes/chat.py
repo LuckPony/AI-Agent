@@ -31,7 +31,7 @@ async def chat_stream(
     text: str = Form(default=""),
     thread_id: str | None = Form(default=None),
     image: UploadFile | None = File(default=None),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> StreamingResponse:
     if not text.strip() and image is None:
         raise HTTPException(status_code=400, detail="请至少输入文字或上传一张图片。")
@@ -54,6 +54,7 @@ async def chat_stream(
             image_filename=image_filename,
             image_content_type=image_content_type,
             thread_id=thread_id,
+            owner_username=current_user,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,

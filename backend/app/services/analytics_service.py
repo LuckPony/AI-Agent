@@ -13,6 +13,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.models.event import Event
 from app.repositories.event_repo import EventRepository
+from app.repositories.user_repo import UserRepository
 from app.repositories.workspace_repo import WorkspaceLinkRepository
 from app.schemas.analytics import (
     CapacityDeferCandidate,
@@ -338,7 +339,11 @@ def compute_duration_calibration(events: list[Event]) -> DurationCalibrationRepo
     )
 
 
-async def build_weekly_analytics(week_offset: int = 0) -> WeeklyAnalyticsResponse:
+async def build_weekly_analytics(
+    week_offset: int = 0,
+    *,
+    owner_username: str = "admin",
+) -> WeeklyAnalyticsResponse:
     """汇总本周（周日~周六）每日个人带宽负载、超载 A/B 建议以及历史估时校准报告。"""
     now = get_now()
     tz = get_local_tz()
@@ -348,9 +353,14 @@ async def build_weekly_analytics(week_offset: int = 0) -> WeeklyAnalyticsRespons
     warn_ratio = float(settings.capacity_overload_warn_ratio)
 
     async with AsyncSessionLocal() as session:
+        user = await UserRepository(session).get_by_username(owner_username)
+        if user is not None:
+            daily_cap = max(60, int(user.daily_capacity_minutes))
         repo = EventRepository(session)
-        week_rows = await repo.list_events_in_range(start_dt, end_dt)
-        all_rows = await repo.list_events(limit=200)
+        week_rows = await repo.list_events_in_range(
+            start_dt, end_dt, owner_username=owner_username
+        )
+        all_rows = await repo.list_events(limit=200, owner_username=owner_username)
 
     week_dicts = [_serialize_event_for_capacity(ev) for ev in week_rows]
     days: list[DayCapacitySummary] = []
@@ -484,6 +494,7 @@ async def generate_weekly_report(
     *,
     week_offset: int = 0,
     use_llm: bool = True,
+    owner_username: str = "admin",
 ) -> WeeklyReportResponse:
     """复用 Commitment Ledger + workspace-mcp Commit/文档证据 + 工时校准生成自动周报草稿。"""
     now = get_now()
@@ -493,10 +504,14 @@ async def generate_weekly_report(
     async with AsyncSessionLocal() as session:
         event_repo = EventRepository(session)
         ws_repo = WorkspaceLinkRepository(session)
-        this_week_events = await event_repo.list_events_in_range(start_dt, end_dt)
-        next_week_events = await event_repo.list_events_in_range(next_start_dt, next_end_dt)
-        all_events = await event_repo.list_events(limit=200)
-        linked_rows = await ws_repo.list_recent(limit=20)
+        this_week_events = await event_repo.list_events_in_range(
+            start_dt, end_dt, owner_username=owner_username
+        )
+        next_week_events = await event_repo.list_events_in_range(
+            next_start_dt, next_end_dt, owner_username=owner_username
+        )
+        all_events = await event_repo.list_events(limit=200, owner_username=owner_username)
+        linked_rows = await ws_repo.list_recent(limit=20, owner_username=owner_username)
 
     completed = [e for e in this_week_events if e.status == "done"]
     blocked = [e for e in this_week_events if e.status == "blocked"]
@@ -530,7 +545,7 @@ async def generate_weekly_report(
     except Exception as exc:
         logger.warning("weekly_report_doc_scan_skipped", error=str(exc))
 
-    analytics = await build_weekly_analytics(week_offset=week_offset)
+    analytics = await build_weekly_analytics(week_offset=week_offset, owner_username=owner_username)
     overloaded_days = [d for d in analytics.days if d.status == "overloaded"]
     calibration = compute_duration_calibration(all_events)
 

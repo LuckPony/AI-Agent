@@ -28,6 +28,7 @@ class ContentHashRecord(Base):
 
     __tablename__ = "content_hashes"
     __table_args__ = (
+        UniqueConstraint("owner_username", "content_hash", name="uq_content_hash_owner"),
         Index("idx_content_hashes_event_id", "event_id"),
     )
 
@@ -36,7 +37,13 @@ class ContentHashRecord(Base):
         primary_key=True,
         default=uuid.uuid4,
     )
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    owner_username: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="admin",
+        server_default=text("'admin'"),
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     source_type: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -121,12 +128,19 @@ class AgentTrace(Base):
     __tablename__ = "agent_traces"
     __table_args__ = (
         Index("idx_agent_traces_created_at", "created_at"),
+        Index("idx_agent_traces_owner_created", "owner_username", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
+    )
+    owner_username: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="admin",
+        server_default=text("'admin'"),
     )
     request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     user_input_preview: Mapped[str] = mapped_column(

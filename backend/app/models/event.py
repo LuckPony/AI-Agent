@@ -30,12 +30,19 @@ class Event(Base):
         Index("idx_events_created_at", "created_at"),
         Index("idx_events_start_time", "start_time"),
         Index("idx_events_status_authority", "status", "authority_level"),
+        Index("idx_events_owner_start", "owner_username", "start_time"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
+    )
+    owner_username: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="admin",
+        server_default=text("'admin'"),
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

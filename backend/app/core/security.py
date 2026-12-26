@@ -17,6 +17,18 @@ def hash_password(plain_password: str) -> str:
     return bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
+def verify_password(plain_password: str, password_hash: str) -> bool:
+    if not password_hash:
+        return False
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            password_hash.encode("utf-8"),
+        )
+    except ValueError:
+        return False
+
+
 def verify_admin_credentials(username: str, password: str) -> bool:
     if not hmac.compare_digest(username, settings.admin_username):
         return False
@@ -33,12 +45,13 @@ def verify_admin_credentials(username: str, password: str) -> bool:
     return hmac.compare_digest(password, settings.admin_password)
 
 
-def create_access_token(subject: str) -> tuple[str, int]:
+def create_access_token(subject: str, role: str = "user") -> tuple[str, int]:
     now = datetime.now(UTC)
     expires_delta = timedelta(minutes=settings.jwt_expire_minutes)
     exp = now + expires_delta
     payload = {
         "sub": subject,
+        "role": role,
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }

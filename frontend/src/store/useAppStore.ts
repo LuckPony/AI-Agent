@@ -3,23 +3,27 @@ import type { ChatMessage } from "../types";
 
 const TOKEN_STORAGE_KEY = "chief_of_staff_token";
 const USER_STORAGE_KEY = "chief_of_staff_username";
+const ROLE_STORAGE_KEY = "chief_of_staff_role";
+const DISPLAY_NAME_STORAGE_KEY = "chief_of_staff_display_name";
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
   content:
-    "你好，我是你的 AI 首席幕僚（V1b：防重 + 承诺账本 + 全链路 Trace）。\n\n发送文字或通知截图，系统会自动做 SHA-256 幂等防重、强契约校验与版本留痕；点击右上角可打开调试抽屉或查看版本回滚。",
+    "你好，我是你的 AI 首席幕僚。\n直接发送文字、语音或截图告诉我你的安排，也可以随时问我今天的日程或实验进度。",
 };
 
 interface AppState {
   token: string | null;
   username: string | null;
+  role: string | null;
+  displayName: string | null;
   messages: ChatMessage[];
   showEventsDrawer: boolean;
   showDebugDrawer: boolean;
   notifConnected: boolean;
 
-  setAuth: (token: string, username: string) => void;
+  setAuth: (token: string, username: string, role?: string, displayName?: string) => void;
   clearAuth: () => void;
   addMessage: (message: ChatMessage) => void;
   updateMessage: (id: string, updater: (prev: ChatMessage) => ChatMessage) => void;
@@ -31,23 +35,31 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   token: localStorage.getItem(TOKEN_STORAGE_KEY),
   username: localStorage.getItem(USER_STORAGE_KEY),
+  role: localStorage.getItem(ROLE_STORAGE_KEY),
+  displayName: localStorage.getItem(DISPLAY_NAME_STORAGE_KEY),
   messages: [WELCOME_MESSAGE],
   showEventsDrawer: false,
   showDebugDrawer: false,
   notifConnected: false,
 
-  setAuth: (token, username) => {
+  setAuth: (token, username, role = "user", displayName = username) => {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
     localStorage.setItem(USER_STORAGE_KEY, username);
-    set({ token, username });
+    localStorage.setItem(ROLE_STORAGE_KEY, role);
+    localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, displayName);
+    set({ token, username, role, displayName });
   },
 
   clearAuth: () => {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
+    localStorage.removeItem(ROLE_STORAGE_KEY);
+    localStorage.removeItem(DISPLAY_NAME_STORAGE_KEY);
     set({
       token: null,
       username: null,
+      role: null,
+      displayName: null,
       notifConnected: false,
       showEventsDrawer: false,
       showDebugDrawer: false,

@@ -27,7 +27,7 @@ from app.services.analytics_service import (  # noqa: E402
     build_weekly_analytics,
     generate_weekly_report,
 )
-from app.services.briefing_service import build_pre_meeting_briefing  # noqa: E402
+from app.services.briefing_service import generate_pre_meeting_briefing  # noqa: E402
 from app.services.calendar_service import build_ics_feed, get_sunday_week_bounds  # noqa: E402
 from app.services.mcp_client import mcp_client  # noqa: E402
 
@@ -217,7 +217,9 @@ async def main() -> None:
             authority_level="medium",
             estimated_minutes=60,
         )
-        await ledger_repo.append_version(event=c_base, change_type="create", actor="eval-seed")
+        await ledger_repo.append_version(
+            event=c_base, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
 
         # 用于 #27 高权威 Scope Guard 拒绝保护
         high_start = datetime(
@@ -231,7 +233,9 @@ async def main() -> None:
             is_hard_ddl=True,
             estimated_minutes=60,
         )
-        await ledger_repo.append_version(event=high_ev, change_type="create", actor="eval-seed")
+        await ledger_repo.append_version(
+            event=high_ev, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
 
         # 用于 #28 DAG 级联顺延（上游 -> 下游）
         dag_up_start = datetime(
@@ -277,9 +281,15 @@ async def main() -> None:
             authority_level="low",
             estimated_minutes=90,
         )
-        await ledger_repo.append_version(event=cap_high, change_type="create", actor="eval-seed")
-        await ledger_repo.append_version(event=cap_low_1, change_type="create", actor="eval-seed")
-        await ledger_repo.append_version(event=cap_low_2, change_type="create", actor="eval-seed")
+        await ledger_repo.append_version(
+            event=cap_high, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
+        await ledger_repo.append_version(
+            event=cap_low_1, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
+        await ledger_repo.append_version(
+            event=cap_low_2, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
 
         # 用于 #31/#32/#33 复盘 + 估时校准 + 三源简报
         brief_ev = await ev_repo.create_event(
@@ -289,7 +299,9 @@ async def main() -> None:
             authority_level="high",
             estimated_minutes=60,
         )
-        await ledger_repo.append_version(event=brief_ev, change_type="create", actor="eval-seed")
+        await ledger_repo.append_version(
+            event=brief_ev, change_type="create", old_snapshot=None, actor="eval-seed"
+        )
         await ws_repo.link_evidence(
             event_id=brief_ev.id,
             source="local_git",
@@ -300,14 +312,12 @@ async def main() -> None:
         cal_ev_1 = await ev_repo.create_event(
             title="历史实验脚本调优",
             start_time=now - timedelta(days=1),
-            status="done",
             authority_level="medium",
             estimated_minutes=60,
         )
         cal_ev_2 = await ev_repo.create_event(
             title="历史安全规则审计",
             start_time=now - timedelta(days=1),
-            status="done",
             authority_level="high",
             estimated_minutes=60,
         )
@@ -318,7 +328,10 @@ async def main() -> None:
         graph, f"{c_date_cn}上午10点到11点安排前端样式评审", now, "s25-reschedule"
     )
     s25_ok = False
-    if "__interrupt__" in r25 and r25["__interrupt__"][0].value.get("approval_type") == "time_conflict":
+    if (
+        "__interrupt__" in r25
+        and r25["__interrupt__"][0].value.get("approval_type") == "time_conflict"
+    ):
         r25_done = await graph.ainvoke(Command(resume={"decision": "reschedule"}), config=cfg25)
         saved25 = r25_done.get("saved_event") or {}
         s25_ok = bool(
@@ -333,7 +346,10 @@ async def main() -> None:
         graph, f"{c_date_cn}上午10点到11点紧急客户演示会", now, "s26-replace"
     )
     s26_ok = False
-    if "__interrupt__" in r26 and r26["__interrupt__"][0].value.get("approval_type") == "time_conflict":
+    if (
+        "__interrupt__" in r26
+        and r26["__interrupt__"][0].value.get("approval_type") == "time_conflict"
+    ):
         r26_done = await graph.ainvoke(Command(resume={"decision": "replace"}), config=cfg26)
         async with AsyncSessionLocal() as session:
             c_base_after = await EventRepository(session).get_by_id(c_base.id)
@@ -372,7 +388,10 @@ async def main() -> None:
         "s28-dag-cascade",
     )
     s28_ok = False
-    if "__interrupt__" in r28 and r28["__interrupt__"][0].value.get("approval_type") == "dag_cascade":
+    if (
+        "__interrupt__" in r28
+        and r28["__interrupt__"][0].value.get("approval_type") == "dag_cascade"
+    ):
         r28_done = await graph.ainvoke(Command(resume={"decision": "cascade_shift"}), config=cfg28)
         async with AsyncSessionLocal() as session:
             down_after = await EventRepository(session).get_by_id(dag_down.id)
@@ -397,7 +416,9 @@ async def main() -> None:
         "__interrupt__" in r29
         and r29["__interrupt__"][0].value.get("approval_type") == "capacity_overload"
     ):
-        r29_done = await graph.ainvoke(Command(resume={"decision": "capacity_plan_a"}), config=cfg29)
+        r29_done = await graph.ainvoke(
+            Command(resume={"decision": "capacity_plan_a"}), config=cfg29
+        )
         async with AsyncSessionLocal() as session:
             low1_after = await EventRepository(session).get_by_id(cap_low_1.id)
             high_cap_after = await EventRepository(session).get_by_id(cap_high.id)
@@ -413,7 +434,7 @@ async def main() -> None:
         )
     scenarios["s29_capacity_overload_plan_a_defer_and_draft"] = s29_ok
 
-    # #30 个人容量超载 (>100%) -> 方案 B 保留全部任务并提示加班（先再补满 cap_day 到 100%）
+    # #30 个人容量超载 (>100%) -> 方案 B 保留全部任务并提示加班
     r30, cfg30 = await _run_graph_turn(
         graph,
         f"{cap_date_cn}晚上8点到10点高优先级漏洞复测闭环（2小时）",
@@ -425,7 +446,9 @@ async def main() -> None:
         "__interrupt__" in r30
         and r30["__interrupt__"][0].value.get("approval_type") == "capacity_overload"
     ):
-        r30_done = await graph.ainvoke(Command(resume={"decision": "capacity_plan_b"}), config=cfg30)
+        r30_done = await graph.ainvoke(
+            Command(resume={"decision": "capacity_plan_b"}), config=cfg30
+        )
         s30_ok = bool(
             r30_done.get("final_action") == "create" and "加班" in str(r30_done.get("reply_text"))
         )
@@ -464,8 +487,11 @@ async def main() -> None:
     )
 
     # #33 三源会前作战简报 + 四段式自动周报草稿
-    briefing = await build_pre_meeting_briefing(event_id=brief_ev.id)
-    brief_servers = {str(c.get("server")) for c in briefing.mcp_calls}
+    briefing = await generate_pre_meeting_briefing(
+        event_id=brief_ev.id,
+        dispatch_notification=False,
+    )
+    brief_servers = {str(c.get("server")) for c in (briefing.get("mcp_calls") or [])}
     weekly_report = await generate_weekly_report(week_offset=0, use_llm=False)
     scenarios["s33_briefing_3mcp_and_weekly_report_4sections"] = bool(
         {"calendar-ledger-mcp", "knowledge-mcp", "workspace-mcp"}.issubset(brief_servers)

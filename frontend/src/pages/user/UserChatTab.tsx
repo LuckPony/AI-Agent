@@ -1,0 +1,537 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Bell,
+  CalendarCheck,
+  Clock,
+  ImagePlus,
+  Loader2,
+  Mic,
+  Send,
+  Sparkles,
+  Square,
+  Volume2,
+  X,
+} from "lucide-react";
+import { BriefingCard } from "../../components/BriefingCard";
+import { DeviceProbeCard } from "../../components/DeviceProbeCard";
+import { DraftCopyBox } from "../../components/DraftCopyBox";
+import { KnowledgeRecallCard } from "../../components/KnowledgeRecallCard";
+import { RolloverCard } from "../../components/RolloverCard";
+import { AnalyticsReportCard } from "../../components/AnalyticsReportCard";
+import type {
+  ApprovalDecision,
+  CapacityTradeoffProposal,
+  ChatMessage,
+  PendingApproval,
+  RolloverAction,
+} from "../../types";
+
+const QUICK_CHIPS = ["今日安排", "查实验进度", "生成周报"];
+
+const USER_NODE_LABELS: Record<string, string> = {
+  dedup_node: "正在核对是否重复...",
+  route_node: "理解你的意图...",
+  query_node: "正在查看你的日程...",
+  knowledge_recall_node: "回忆上次复盘记录...",
+  device_probe_node: "正在查看实验电脑状态...",
+  analytics_node: "整理本周负荷与周报...",
+  parse_node: "整理日程细节...",
+  validate_node: "校验时间安排...",
+  guard_and_conflict_node: "检查冲突与今日负荷...",
+  approval_node: "等待你的确认...",
+  persist_node: "同步日程中...",
+  reply_node: "正在回复...",
+};
+
+function formatShortTime(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-CN", {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+interface UserChatTabProps {
+  messages: ChatMessage[];
+  isSending: boolean;
+  isRecording: boolean;
+  playingVoiceId: string | null;
+  notifConnected: boolean;
+  approvalBusyId: string | null;
+  rolloverBusyId: string | null;
+  reportBusyMsgId: string | null;
+  planABusyDate: string | null;
+  launchingSunlogin: boolean;
+  onSendText: (text: string, image: File | null, previewUrl: string | null) => void;
+  onToggleVoice: () => void;
+  onPlayVoice: (msgId: string, audioUrl?: string) => void;
+  onOpenRollover: () => void;
+  onApprovalDecision: (msgId: string, approval: PendingApproval, decision: ApprovalDecision) => void;
+  onRolloverAction: (msgId: string, eventId: string, action: RolloverAction) => void;
+  onGenerateReport: (msgId: string, weekOffset: number) => void;
+  onApplyPlanA: (msgId: string, proposal: CapacityTradeoffProposal) => void;
+  onLaunchSunlogin: () => void;
+  onSwitchToWeekly: () => void;
+}
+
+export function UserChatTab({
+  messages,
+  isSending,
+  isRecording,
+  playingVoiceId,
+  notifConnected,
+  approvalBusyId,
+  rolloverBusyId,
+  reportBusyMsgId,
+  planABusyDate,
+  launchingSunlogin,
+  onSendText,
+  onToggleVoice,
+  onPlayVoice,
+  onOpenRollover,
+  onApprovalDecision,
+  onRolloverAction,
+  onGenerateReport,
+  onApplyPlanA,
+  onLaunchSunlogin,
+  onSwitchToWeekly,
+}: UserChatTabProps) {
+  const [inputText, setInputText] = useState("");
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = inputText.trim();
+    if ((!trimmed && !selectedImage) || isSending) return;
+    onSendText(trimmed, selectedImage, imagePreview);
+    setInputText("");
+    setSelectedImage(null);
+    setImagePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-[#F7F8FA]">
+      {/* 极简顶栏 */}
+      <header className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB]/80 bg-white/95 px-5 py-3.5 backdrop-blur-md">
+        <div className="flex items-center gap-2">
+          <h1 className="text-[17px] font-bold tracking-tight text-[#111827]">AI 首席幕僚</h1>
+          <span
+            className={`h-2 w-2 rounded-full ${
+              notifConnected ? "bg-[#10B981]" : "bg-amber-400"
+            }`}
+            title={notifConnected ? "实时提醒在线" : "连接中"}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={onOpenRollover}
+          className="flex h-9 w-9 items-center justify-center rounded-full text-[#111827] transition hover:bg-slate-100"
+          title="查看今日未完成提醒"
+        >
+          <Bell className="h-5 w-5" />
+        </button>
+      </header>
+
+      {/* 对话流 */}
+      <main className="flex-1 space-y-4 overflow-y-auto px-4 py-5">
+        {messages.map((msg) => {
+          const voice = msg.voiceNote;
+          const isPlaying = playingVoiceId === msg.id;
+
+          if (voice) {
+            return (
+              <div key={msg.id} className="flex flex-col items-end gap-1.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onPlayVoice(msg.id, voice.audioUrl)}
+                    style={{ width: `${Math.min(200, 96 + voice.durationSeconds * 8)}px` }}
+                    className="flex items-center justify-end gap-2 rounded-2xl bg-[#10B981] px-3.5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-600"
+                  >
+                    <span className="text-xs">{voice.durationSeconds}&Prime;</span>
+                    <Volume2 className={`h-4 w-4 ${isPlaying ? "animate-pulse" : ""}`} />
+                  </button>
+                </div>
+                <div className="max-w-[82%] rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs text-[#111827] shadow-sm">
+                  {voice.status === "processing" ? (
+                    <span className="inline-flex items-center gap-1.5 text-[#6B7280]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      处理中...
+                    </span>
+                  ) : voice.status === "failed" ? (
+                    <span className="text-[#F43F5E]">{voice.error || "语音识别失败"}</span>
+                  ) : (
+                    <span>{voice.transcript}</span>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          if (msg.role === "user") {
+            return (
+              <div key={msg.id} className="flex justify-end">
+                <div className="max-w-[82%] rounded-2xl bg-[#2563EB] px-4 py-2.5 text-sm leading-relaxed text-white shadow-sm">
+                  {msg.imagePreviewUrl && (
+                    <img
+                      src={msg.imagePreviewUrl}
+                      alt="上传图片"
+                      className="mb-2 max-h-48 rounded-xl object-cover"
+                    />
+                  )}
+                  <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                </div>
+              </div>
+            );
+          }
+
+          const capacity = msg.pendingApproval?.payload.capacity_proposal;
+          const approval = msg.pendingApproval;
+
+          return (
+            <div key={msg.id} className="flex items-start gap-2.5">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-[#2563EB] shadow-sm">
+                <Sparkles className="h-4 w-4" />
+              </div>
+
+              <div className="min-w-0 max-w-[86%] flex-1 space-y-2.5">
+                <div className="rounded-[18px] border border-[#E5E7EB] bg-white px-4 py-3.5 text-sm leading-relaxed text-[#111827] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
+                  {msg.activeNode && (
+                    <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#2563EB]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {USER_NODE_LABELS[msg.activeNode] ?? "处理中..."}
+                    </div>
+                  )}
+
+                  {msg.content && (
+                    <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                  )}
+
+                  {/* 极简 A/B 容量减负决策卡 */}
+                  {approval && approval.payload.approval_type === "capacity_overload" && capacity && (
+                    <div className="mt-3 space-y-2">
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
+                        <div className="font-semibold text-emerald-800">方案 A（推荐）</div>
+                        <p className="mt-0.5 text-slate-700">
+                          {capacity.plan_a_defer_items.length > 0
+                            ? `将${capacity.plan_a_defer_items.map((i) => `《${i.title}》`).join("、")}顺延至 ${capacity.plan_a_defer_items[0].suggested_date}，不加班`
+                            : capacity.plan_a_summary}
+                        </p>
+                      </div>
+                      <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3 text-xs">
+                        <div className="font-semibold text-[#111827]">方案 B</div>
+                        <p className="mt-0.5 text-[#6B7280]">
+                          保留全部任务，{capacity.weekday_label}预计加班 {capacity.overtime_hours} 小时
+                        </p>
+                      </div>
+
+                      {approval.resolvedDecision ? (
+                        <div className="pt-1 text-xs font-medium text-[#10B981]">
+                          已确认决策：
+                          {approval.resolvedDecision === "capacity_plan_a"
+                            ? "已采纳方案 A"
+                            : approval.resolvedDecision === "capacity_plan_b"
+                            ? "已选方案 B"
+                            : "已取消"}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={
+                              approvalBusyId === msg.id ||
+                              capacity.plan_a_defer_items.length === 0
+                            }
+                            onClick={() =>
+                              onApprovalDecision(msg.id, approval, "capacity_plan_a")
+                            }
+                            className="rounded-full bg-[#2563EB] py-2 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            采纳方案 A
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === msg.id}
+                            onClick={() =>
+                              onApprovalDecision(msg.id, approval, "capacity_plan_b")
+                            }
+                            className="rounded-full border border-[#E5E7EB] bg-white py-2 text-xs font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            选方案 B
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 其他审批卡（冲突 / 高权威 / DAG 级联） */}
+                  {approval && approval.payload.approval_type !== "capacity_overload" && (
+                    <div className="mt-3 space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
+                      <p className="text-slate-700">{approval.payload.summary}</p>
+                      {approval.resolvedDecision ? (
+                        <div className="font-medium text-[#10B981]">已确认处理</div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {approval.payload.approval_type === "time_conflict" && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={approvalBusyId === msg.id}
+                                onClick={() => onApprovalDecision(msg.id, approval, "reschedule")}
+                                className="rounded-full bg-[#2563EB] px-3 py-1.5 font-medium text-white"
+                              >
+                                采纳改期
+                              </button>
+                              <button
+                                type="button"
+                                disabled={approvalBusyId === msg.id}
+                                onClick={() => onApprovalDecision(msg.id, approval, "replace")}
+                                className="rounded-full bg-[#F43F5E] px-3 py-1.5 font-medium text-white"
+                              >
+                                替换原日程
+                              </button>
+                              <button
+                                type="button"
+                                disabled={approvalBusyId === msg.id}
+                                onClick={() => onApprovalDecision(msg.id, approval, "parallel")}
+                                className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 font-medium text-[#111827]"
+                              >
+                                并行安排
+                              </button>
+                            </>
+                          )}
+                          {approval.payload.approval_type === "high_authority_guard" && (
+                            <button
+                              type="button"
+                              disabled={approvalBusyId === msg.id}
+                              onClick={() => onApprovalDecision(msg.id, approval, "approve_change")}
+                              className="rounded-full bg-[#F43F5E] px-3 py-1.5 font-medium text-white"
+                            >
+                              确认修改
+                            </button>
+                          )}
+                          {approval.payload.approval_type === "dag_cascade" && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={approvalBusyId === msg.id}
+                                onClick={() => onApprovalDecision(msg.id, approval, "cascade_shift")}
+                                className="rounded-full bg-[#2563EB] px-3 py-1.5 font-medium text-white"
+                              >
+                                一键顺延后续
+                              </button>
+                              <button
+                                type="button"
+                                disabled={approvalBusyId === msg.id}
+                                onClick={() => onApprovalDecision(msg.id, approval, "mark_blocked")}
+                                className="rounded-full bg-amber-500 px-3 py-1.5 font-medium text-white"
+                              >
+                                仅提示阻塞
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === msg.id}
+                            onClick={() => onApprovalDecision(msg.id, approval, "reject")}
+                            className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 font-medium text-[#6B7280]"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.weeklyPlan && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToWeekly}
+                      className="mt-2.5 flex w-full items-center justify-between rounded-2xl border border-blue-100 bg-blue-50/70 px-3.5 py-2.5 text-xs font-medium text-[#2563EB] transition hover:bg-blue-50"
+                    >
+                      <span>查看本周完整周计划（{msg.weeklyPlan.total_events} 项安排）</span>
+                      <span>›</span>
+                    </button>
+                  )}
+
+                  {msg.recalledKnowledge && msg.recalledKnowledge.length > 0 && (
+                    <KnowledgeRecallCard items={msg.recalledKnowledge} />
+                  )}
+
+                  {msg.briefingCard && <BriefingCard briefing={msg.briefingCard} />}
+
+                  {msg.deviceProbe && (
+                    <DeviceProbeCard
+                      probe={msg.deviceProbe}
+                      launching={launchingSunlogin}
+                      onLaunchSunlogin={onLaunchSunlogin}
+                    />
+                  )}
+
+                  {(msg.analyticsCard || msg.weeklyReportCard) && (
+                    <AnalyticsReportCard
+                      analytics={msg.analyticsCard}
+                      report={msg.weeklyReportCard}
+                      reportLoading={reportBusyMsgId === msg.id}
+                      planABusyDate={planABusyDate}
+                      onGenerateReport={(offset) => onGenerateReport(msg.id, offset)}
+                      onApplyPlanA={(proposal) => onApplyPlanA(msg.id, proposal)}
+                    />
+                  )}
+
+                  {msg.rolloverCard && (
+                    <RolloverCard
+                      date={msg.rolloverCard.date}
+                      events={msg.rolloverCard.events}
+                      busyId={rolloverBusyId}
+                      onAction={(eventId, action) => onRolloverAction(msg.id, eventId, action)}
+                    />
+                  )}
+
+                  {msg.communicationDraft && (
+                    <DraftCopyBox
+                      audience={msg.communicationDraft.audience}
+                      draftText={msg.communicationDraft.draft_text}
+                    />
+                  )}
+                </div>
+
+                {/* 轻量蓝色日历同步回执卡 */}
+                {msg.eventCreated && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToWeekly}
+                    className="flex w-full items-start gap-2.5 rounded-2xl border border-blue-100 bg-blue-50/80 px-3.5 py-3 text-left transition hover:bg-blue-50"
+                  >
+                    <CalendarCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-semibold text-[#111827]">
+                        {msg.eventCreated.title}
+                      </div>
+                      {msg.eventCreated.start_time && (
+                        <div className="mt-0.5 flex items-center gap-1 text-xs text-[#6B7280]">
+                          <Clock className="h-3 w-3" />
+                          <span>
+                            {formatShortTime(msg.eventCreated.start_time)}
+                            {msg.eventCreated.end_time
+                              ? ` - ${formatShortTime(msg.eventCreated.end_time).slice(-5)}`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
+                      <div className="mt-1 text-[11px] text-[#6B7280]">
+                        已同步手机日历 · 提前 10 分钟提醒
+                      </div>
+                    </div>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <div ref={bottomRef} />
+      </main>
+
+      {/* 快捷提示芯片 + 极简输入栏 */}
+      <div className="shrink-0 bg-[#F7F8FA] px-4 pb-3 pt-1">
+        <div className="mb-2.5 flex items-center gap-2 overflow-x-auto">
+          {QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              disabled={isSending}
+              onClick={() => onSendText(chip, null, null)}
+              className="shrink-0 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#111827] shadow-sm transition hover:border-blue-300 hover:text-[#2563EB]"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
+        {imagePreview && (
+          <div className="relative mb-2 inline-flex rounded-xl border border-[#E5E7EB] bg-white p-1">
+            <img src={imagePreview} alt="待发送图片" className="h-14 w-14 rounded-lg object-cover" />
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedImage(null);
+                setImagePreview(null);
+                if (fileInputRef.current) fileInputRef.current.value = "";
+              }}
+              className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={handleSubmit}
+          className="flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-2 py-1.5 shadow-sm"
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              setSelectedImage(f);
+              setImagePreview(URL.createObjectURL(f));
+            }}
+          />
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+              isRecording
+                ? "animate-pulse bg-[#F43F5E] text-white"
+                : "text-[#6B7280] hover:bg-slate-100"
+            }`}
+            title={isRecording ? "点击结束录音并发送" : "语音输入"}
+          >
+            {isRecording ? <Square className="h-4 w-4" /> : <Mic className="h-4.5 w-4.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] transition hover:bg-slate-100"
+            title="发送截图"
+          >
+            <ImagePlus className="h-4.5 w-4.5" />
+          </button>
+
+          <input
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder="说说你的安排或想法..."
+            className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] placeholder-[#9CA3AF] outline-none"
+          />
+
+          <button
+            type="submit"
+            disabled={isSending || (!inputText.trim() && !selectedImage)}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
+          >
+            {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

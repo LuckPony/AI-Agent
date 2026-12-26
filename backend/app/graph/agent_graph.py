@@ -4,6 +4,7 @@ import json
 import re
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -30,6 +31,7 @@ from app.repositories.ledger_repo import (
     TraceRepository,
     build_event_snapshot,
 )
+from app.repositories.user_repo import UserRepository
 from app.schemas.agent_intent import (
     EventAction,
     ParsedIntentPayload,
@@ -46,6 +48,8 @@ from app.services.communication_service import generate_communication_draft
 from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
+
+_active_owner_var: ContextVar[str] = ContextVar("active_owner_username", default="admin")
 
 MAX_SELF_CORRECTION_RETRIES = 3
 
@@ -215,20 +219,31 @@ async def _invoke_llm(messages: list[SystemMessage | HumanMessage], fast: bool =
     return await llm.ainvoke(messages)
 
 
-async def _lookup_content_hash(content_hash: str) -> tuple[int, dict[str, Any]] | None:
+async def _lookup_content_hash(
+    content_hash: str,
+    *,
+    owner_username: str | None = None,
+) -> tuple[int, dict[str, Any]] | None:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = ContentHashRepository(session)
-        found = await repo.find_and_touch(content_hash)
+        found = await repo.find_and_touch(content_hash, owner_username=owner)
         if found is None:
             return None
         record, event = found
         return record.hit_count, _serialize_event(event)
 
 
-async def _query_events_in_range(start_dt: datetime, end_dt: datetime) -> list[dict[str, Any]]:
+async def _query_events_in_range(
+    start_dt: datetime,
+    end_dt: datetime,
+    *,
+    owner_username: str | None = None,
+) -> list[dict[str, Any]]:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        rows = await repo.list_events_in_range(start_dt, end_dt)
+        rows = await repo.list_events_in_range(start_dt, end_dt, owner_username=owner)
         return [_serialize_event(r) for r in rows]
 
 
@@ -290,33 +305,56 @@ async def _find_overlapping_events(
     start_dt: datetime,
     end_dt: datetime,
     exclude_event_id: uuid.UUID | None = None,
+    *,
+    owner_username: str | None = None,
 ) -> list[dict[str, Any]]:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        rows = await repo.find_overlapping_events(start_dt, end_dt, exclude_event_id=exclude_event_id)
+        rows = await repo.find_overlapping_events(
+            start_dt, end_dt, exclude_event_id=exclude_event_id, owner_username=owner
+        )
         return [_serialize_event(r) for r in rows]
 
 
-async def _suggest_next_slot(desired_start: datetime, duration_minutes: int) -> datetime:
+async def _suggest_next_slot(
+    desired_start: datetime,
+    duration_minutes: int,
+    *,
+    owner_username: str | None = None,
+) -> datetime:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        return await repo.suggest_next_free_slot(desired_start, duration_minutes)
+        return await repo.suggest_next_free_slot(
+            desired_start, duration_minutes, owner_username=owner
+        )
 
 
-async def _find_target_event_by_title(title: str) -> dict[str, Any] | None:
+async def _find_target_event_by_title(
+    title: str,
+    *,
+    owner_username: str | None = None,
+) -> dict[str, Any] | None:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        found = await repo.find_latest_by_title(title)
+        found = await repo.find_latest_by_title(title, owner_username=owner)
         return _serialize_event(found) if found is not None else None
 
 
 async def _find_blocked_downstream(
     root_event_id: uuid.UUID,
     new_upstream_end: datetime,
+    *,
+    owner_username: str | None = None,
 ) -> list[dict[str, Any]]:
+    owner = owner_username or _active_owner_var.get()
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        return await repo.find_blocked_downstream(root_event_id, new_upstream_end)
+        return await repo.find_blocked_downstream(
+            root_event_id, new_upstream_end, owner_username=owner
+        )
 
 
 async def _evaluate_capacity_for_event(
@@ -325,11 +363,20 @@ async def _evaluate_capacity_for_event(
     title: str,
     estimated_minutes: int,
     authority_level: str,
+    owner_username: str | None = None,
 ) -> dict[str, Any] | None:
+    owner = owner_username or _active_owner_var.get()
     tz = get_local_tz()
     local_start = start_dt.astimezone(tz) if start_dt.tzinfo else start_dt.replace(tzinfo=tz)
     week_start, _, week_start_dt, week_end_dt = get_sunday_week_bounds(local_start, week_offset=0)
-    week_events = await _query_events_in_range(week_start_dt, week_end_dt)
+    week_events = await _query_events_in_range(
+        week_start_dt, week_end_dt, owner_username=owner
+    )
+    daily_cap = max(60, int(settings.daily_capacity_minutes))
+    async with AsyncSessionLocal() as session:
+        user = await UserRepository(session).get_by_username(owner)
+        if user is not None:
+            daily_cap = max(60, int(user.daily_capacity_minutes))
     proposal = evaluate_day_capacity_overload(
         target_date=local_start.date(),
         incoming_title=title,
@@ -337,7 +384,7 @@ async def _evaluate_capacity_for_event(
         incoming_authority=authority_level,
         week_events=week_events,
         week_start=week_start,
-        daily_capacity_minutes=max(60, int(settings.daily_capacity_minutes)),
+        daily_capacity_minutes=daily_cap,
     )
     return proposal.model_dump(mode="json") if proposal is not None else None
 
@@ -349,6 +396,7 @@ async def _record_trace(state: AgentState, final_action: str, duration_ms: float
         async with AsyncSessionLocal() as session:
             repo = TraceRepository(session)
             trace = await repo.create_trace(
+                owner_username=state.get("owner_username") or "admin",
                 request_id=state.get("request_id") or uuid.uuid4().hex,
                 user_input_preview=(state.get("user_text") or "（图片输入）")[:300],
                 content_hash=state.get("content_hash"),
@@ -376,7 +424,11 @@ async def dedup_node(state: AgentState) -> AgentState:
     """入口节点 0：基于 SHA-256 content_hash 拦截重复投递，命中时零 Token 短路。"""
     t0 = time.perf_counter()
     content_hash = state.get("content_hash") or compute_content_hash(state.get("user_text") or "")
-    hit_info = await _lookup_content_hash(content_hash)
+    tok = _active_owner_var.set(state.get("owner_username") or "admin")
+    try:
+        hit_info = await _lookup_content_hash(content_hash)
+    finally:
+        _active_owner_var.reset(tok)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -477,14 +529,17 @@ async def analytics_node(state: AgentState) -> AgentState:
     week_offset = -1 if "上周" in user_text else 1 if "下周" in user_text else 0
     wants_report = "周报" in user_text
 
-    analytics = await build_weekly_analytics(week_offset=week_offset)
+    owner = state.get("owner_username") or "admin"
+    analytics = await build_weekly_analytics(week_offset=week_offset, owner_username=owner)
     analytics_dict = analytics.model_dump(mode="json")
 
     report_dict: dict[str, Any] | None = None
     mcp_calls = list(state.get("mcp_calls") or [])
     final_action = "weekly_analytics"
     if wants_report:
-        report = await generate_weekly_report(week_offset=week_offset, use_llm=True)
+        report = await generate_weekly_report(
+            week_offset=week_offset, use_llm=True, owner_username=owner
+        )
         report_dict = report.model_dump(mode="json")
         mcp_calls.extend(report.mcp_calls)
         final_action = "weekly_report"
@@ -544,7 +599,11 @@ async def query_node(state: AgentState) -> AgentState:
         end_dt = day_start + timedelta(days=1)
         label = f"今天（{start_dt.strftime('%Y-%m-%d')}）"
 
-    rows = await _query_events_in_range(start_dt, end_dt)
+    tok = _active_owner_var.set(state.get("owner_username") or "admin")
+    try:
+        rows = await _query_events_in_range(start_dt, end_dt)
+    finally:
+        _active_owner_var.reset(tok)
     raw_weekly = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
     mcp_calls = list(state.get("mcp_calls") or [])
     if isinstance(raw_weekly, tuple):
@@ -875,95 +934,103 @@ async def guard_and_conflict_node(state: AgentState) -> AgentState:
     capacity_proposal: dict[str, Any] | None = None
 
     if intent_dict:
-        payload = ParsedIntentPayload.model_validate(intent_dict)
+        owner_tok = _active_owner_var.set(state.get("owner_username") or "admin")
+        try:
+            payload = ParsedIntentPayload.model_validate(intent_dict)
 
-        if payload.action in {EventAction.UPDATE, EventAction.CANCEL} and payload.title:
-            target_event = await _find_target_event_by_title(payload.title)
-            if target_event is not None:
-                target_uuid = uuid.UUID(str(target_event["id"]))
-                is_high_auth = (
-                    target_event.get("authority_level") == "high"
-                    or bool(target_event.get("is_hard_ddl"))
-                )
-
-                if payload.action == EventAction.UPDATE and payload.start_time is not None:
-                    est = int(target_event.get("estimated_minutes") or payload.estimated_minutes)
-                    new_end = payload.end_time or (payload.start_time + timedelta(minutes=est))
-                    blocked_downstream = await _find_blocked_downstream(target_uuid, new_end)
-                    conflicts = await _find_overlapping_events(
-                        payload.start_time, new_end, exclude_event_id=target_uuid
+            if payload.action in {EventAction.UPDATE, EventAction.CANCEL} and payload.title:
+                target_event = await _find_target_event_by_title(payload.title)
+                if target_event is not None:
+                    target_uuid = uuid.UUID(str(target_event["id"]))
+                    is_high_auth = (
+                        target_event.get("authority_level") == "high"
+                        or bool(target_event.get("is_hard_ddl"))
                     )
 
-                if is_high_auth:
+                    if payload.action == EventAction.UPDATE and payload.start_time is not None:
+                        est = int(
+                            target_event.get("estimated_minutes") or payload.estimated_minutes
+                        )
+                        new_end = payload.end_time or (
+                            payload.start_time + timedelta(minutes=est)
+                        )
+                        blocked_downstream = await _find_blocked_downstream(target_uuid, new_end)
+                        conflicts = await _find_overlapping_events(
+                            payload.start_time, new_end, exclude_event_id=target_uuid
+                        )
+
+                    if is_high_auth:
+                        needs_approval = True
+                        action_cn = "取消" if payload.action == EventAction.CANCEL else "修改"
+                        approval_payload = {
+                            "approval_type": ApprovalType.HIGH_AUTHORITY_GUARD.value,
+                            "summary": (
+                                f"【Scope Guard 拦截】「{target_event['title']}」属于高权威/硬DDL正式日程，"
+                                f"禁止无审批直接{action_cn}，请确认是否授权执行。"
+                            ),
+                            "target_event": target_event,
+                            "proposed_intent": intent_dict,
+                            "conflicts": conflicts,
+                            "blocked_downstream": blocked_downstream,
+                        }
+                    elif blocked_downstream:
+                        needs_approval = True
+                        approval_payload = {
+                            "approval_type": ApprovalType.DAG_CASCADE.value,
+                            "summary": (
+                                f"推迟「{target_event['title']}」将导致 {len(blocked_downstream)} 个下游依赖任务时间倒挂，"
+                                "请选择一键顺延所有下游，或仅标红阻塞。"
+                            ),
+                            "target_event": target_event,
+                            "proposed_intent": intent_dict,
+                            "blocked_downstream": blocked_downstream,
+                        }
+
+            if (
+                not needs_approval
+                and payload.action == EventAction.CREATE
+                and payload.start_time is not None
+            ):
+                eff_end = payload.end_time or (
+                    payload.start_time + timedelta(minutes=payload.estimated_minutes)
+                )
+                conflicts = await _find_overlapping_events(payload.start_time, eff_end)
+                if conflicts:
                     needs_approval = True
-                    action_cn = "取消" if payload.action == EventAction.CANCEL else "修改"
+                    slot = await _suggest_next_slot(payload.start_time, payload.estimated_minutes)
+                    suggested_slot_iso = slot.isoformat()
                     approval_payload = {
-                        "approval_type": ApprovalType.HIGH_AUTHORITY_GUARD.value,
+                        "approval_type": ApprovalType.TIME_CONFLICT.value,
                         "summary": (
-                            f"【Scope Guard 拦截】「{target_event['title']}」属于高权威/硬DDL正式日程，"
-                            f"禁止无审批直接{action_cn}，请确认是否授权执行。"
+                            f"新日程「{payload.title}」与 {len(conflicts)} 个已有日程时间重叠，"
+                            "请选择：替换原日程 / 采纳推荐改期 / 并行合并。"
                         ),
-                        "target_event": target_event,
                         "proposed_intent": intent_dict,
                         "conflicts": conflicts,
-                        "blocked_downstream": blocked_downstream,
+                        "suggested_slot": suggested_slot_iso,
                     }
-                elif blocked_downstream:
-                    needs_approval = True
-                    approval_payload = {
-                        "approval_type": ApprovalType.DAG_CASCADE.value,
-                        "summary": (
-                            f"推迟「{target_event['title']}」将导致 {len(blocked_downstream)} 个下游依赖任务时间倒挂，"
-                            "请选择一键顺延所有下游，或仅标红阻塞。"
-                        ),
-                        "target_event": target_event,
-                        "proposed_intent": intent_dict,
-                        "blocked_downstream": blocked_downstream,
-                    }
-
-        if (
-            not needs_approval
-            and payload.action == EventAction.CREATE
-            and payload.start_time is not None
-        ):
-            eff_end = payload.end_time or (
-                payload.start_time + timedelta(minutes=payload.estimated_minutes)
-            )
-            conflicts = await _find_overlapping_events(payload.start_time, eff_end)
-            if conflicts:
-                needs_approval = True
-                slot = await _suggest_next_slot(payload.start_time, payload.estimated_minutes)
-                suggested_slot_iso = slot.isoformat()
-                approval_payload = {
-                    "approval_type": ApprovalType.TIME_CONFLICT.value,
-                    "summary": (
-                        f"新日程「{payload.title}」与 {len(conflicts)} 个已有日程时间重叠，"
-                        "请选择：替换原日程 / 采纳推荐改期 / 并行合并。"
-                    ),
-                    "proposed_intent": intent_dict,
-                    "conflicts": conflicts,
-                    "suggested_slot": suggested_slot_iso,
-                }
-            else:
-                capacity_proposal = await _evaluate_capacity_for_event(
-                    start_dt=payload.start_time,
-                    title=payload.title or "新任务",
-                    estimated_minutes=payload.estimated_minutes,
-                    authority_level=payload.authority_level.value,
-                )
-                if capacity_proposal is not None:
-                    needs_approval = True
-                    load_pct = round(float(capacity_proposal["load_ratio"]) * 100)
-                    approval_payload = {
-                        "approval_type": ApprovalType.CAPACITY_OVERLOAD.value,
-                        "summary": (
-                            f"{capacity_proposal['weekday_label']}（{capacity_proposal['target_date']}）"
-                            f"排入「{payload.title}」后将超载 {capacity_proposal['overtime_hours']} 小时"
-                            f"（负载 {load_pct}%）。请选择方案 A 或方案 B 确认："
-                        ),
-                        "proposed_intent": intent_dict,
-                        "capacity_proposal": capacity_proposal,
-                    }
+                else:
+                    capacity_proposal = await _evaluate_capacity_for_event(
+                        start_dt=payload.start_time,
+                        title=payload.title or "新任务",
+                        estimated_minutes=payload.estimated_minutes,
+                        authority_level=payload.authority_level.value,
+                    )
+                    if capacity_proposal is not None:
+                        needs_approval = True
+                        load_pct = round(float(capacity_proposal["load_ratio"]) * 100)
+                        approval_payload = {
+                            "approval_type": ApprovalType.CAPACITY_OVERLOAD.value,
+                            "summary": (
+                                f"{capacity_proposal['weekday_label']}（{capacity_proposal['target_date']}）"
+                                f"排入「{payload.title}」后将超载 {capacity_proposal['overtime_hours']} 小时"
+                                f"（负载 {load_pct}%）。请选择方案 A 或方案 B 确认："
+                            ),
+                            "proposed_intent": intent_dict,
+                            "capacity_proposal": capacity_proposal,
+                        }
+        finally:
+            _active_owner_var.reset(owner_tok)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -1021,6 +1088,7 @@ async def _execute_persist(
 
     source_type = "image" if state.get("image_base64") else "text"
     content_hash = state.get("content_hash")
+    owner = state.get("owner_username") or "admin"
     cascaded_events: list[dict[str, Any]] = []
 
     async with AsyncSessionLocal() as session:
@@ -1082,6 +1150,7 @@ async def _execute_persist(
                     cascaded_events.append(_serialize_event(deferred))
 
             created = await event_repo.create_event(
+                owner_username=owner,
                 title=payload.title,
                 start_time=start_dt,
                 end_time=end_dt,
@@ -1096,7 +1165,7 @@ async def _execute_persist(
             )
 
             for dep_title in payload.depends_on_titles:
-                upstream = await event_repo.find_latest_by_title(dep_title)
+                upstream = await event_repo.find_latest_by_title(dep_title, owner_username=owner)
                 if upstream is not None and upstream.id != created.id:
                     await event_repo.add_dependency(created.id, upstream.id)
 
@@ -1110,6 +1179,7 @@ async def _execute_persist(
             )
             if content_hash:
                 await hash_repo.register_hash(
+                    owner_username=owner,
                     content_hash=content_hash,
                     source_type=source_type,
                     event_id=created.id,
@@ -1120,9 +1190,9 @@ async def _execute_persist(
         if payload.action == EventAction.UPDATE and payload.title:
             target_meta = state.get("target_event")
             target = (
-                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])))
+                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])), owner_username=owner)
                 if target_meta
-                else await event_repo.find_latest_by_title(payload.title)
+                else await event_repo.find_latest_by_title(payload.title, owner_username=owner)
             )
             if target is None:
                 return None, "update", []
@@ -1191,9 +1261,9 @@ async def _execute_persist(
         if payload.action == EventAction.CANCEL and payload.title:
             target_meta = state.get("target_event")
             target = (
-                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])))
+                await event_repo.get_by_id(uuid.UUID(str(target_meta["id"])), owner_username=owner)
                 if target_meta
-                else await event_repo.find_latest_by_title(payload.title)
+                else await event_repo.find_latest_by_title(payload.title, owner_username=owner)
             )
             if target is None:
                 return None, "cancel", []

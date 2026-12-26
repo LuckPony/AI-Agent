@@ -7,6 +7,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
+from app.models.event import Event
 from app.models.workspace import EventWorkspaceLink
 
 
@@ -66,10 +67,16 @@ class WorkspaceLinkRepository:
         )
         return list((await self._session.execute(stmt)).scalars().all())
 
-    async def list_recent(self, limit: int = 30) -> list[EventWorkspaceLink]:
-        stmt = (
-            select(EventWorkspaceLink)
-            .order_by(desc(EventWorkspaceLink.updated_at))
-            .limit(limit)
-        )
+    async def list_recent(
+        self,
+        limit: int = 30,
+        *,
+        owner_username: str | None = None,
+    ) -> list[EventWorkspaceLink]:
+        stmt = select(EventWorkspaceLink)
+        if owner_username is not None:
+            stmt = stmt.join(Event, Event.id == EventWorkspaceLink.event_id).where(
+                Event.owner_username == owner_username
+            )
+        stmt = stmt.order_by(desc(EventWorkspaceLink.updated_at)).limit(limit)
         return list((await self._session.execute(stmt)).scalars().all())

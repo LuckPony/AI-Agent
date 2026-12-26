@@ -181,6 +181,7 @@ async def stream_chat_turn(
     image_filename: str | None,
     image_content_type: str | None,
     thread_id: str | None = None,
+    owner_username: str = "admin",
 ) -> AsyncGenerator[str, None]:
     active_thread_id = thread_id or f"thr-{uuid.uuid4().hex}"
     content_hash = compute_content_hash(text, image_bytes)
@@ -202,6 +203,7 @@ async def stream_chat_turn(
     initial_state: AgentState = {
         "request_id": request_id_ctx_var.get() or uuid.uuid4().hex,
         "thread_id": active_thread_id,
+        "owner_username": owner_username,
         "user_text": text.strip(),
         "image_base64": image_base64,
         "image_mime": image_mime,

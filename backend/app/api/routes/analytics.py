@@ -24,20 +24,22 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics-v4"])
 @router.get("/weekly", response_model=WeeklyAnalyticsResponse)
 async def get_weekly_analytics(
     week_offset: int = Query(default=0, ge=-12, le=12),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> WeeklyAnalyticsResponse:
     """获取当周个人带宽容量负载、超载 A/B 建议及历史工时校准报告。"""
-    return await build_weekly_analytics(week_offset=week_offset)
+    return await build_weekly_analytics(week_offset=week_offset, owner_username=current_user)
 
 
 @router.post("/weekly-report", response_model=WeeklyReportResponse)
 async def create_weekly_report(
     week_offset: int = Query(default=0, ge=-12, le=12),
     use_llm: bool = Query(default=True),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> WeeklyReportResponse:
     """自动生成「本周产出 / 进行中与风险 / 下周计划 / 工时校准」周报草稿。"""
-    return await generate_weekly_report(week_offset=week_offset, use_llm=use_llm)
+    return await generate_weekly_report(
+        week_offset=week_offset, use_llm=use_llm, owner_username=current_user
+    )
 
 
 @router.post("/capacity/apply-plan-a", response_model=ApplyPlanAResponse)
@@ -53,7 +55,7 @@ async def apply_capacity_plan_a(
     first_proposed_dt: datetime | None = None
 
     for item in payload.items:
-        ev = await event_repo.get_by_id(item.event_id)
+        ev = await event_repo.get_by_id(item.event_id, owner_username=current_user)
         if ev is None:
             continue
         new_start = datetime.fromisoformat(item.suggested_start_time)

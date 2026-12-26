@@ -3,6 +3,35 @@ export interface TokenResponse {
   token_type: string;
   expires_in: number;
   username: string;
+  role?: string;
+  display_name?: string;
+}
+
+export interface UserIntegrationItem {
+  provider: "github" | "notion" | "device_probe" | "feishu" | string;
+  configured: boolean;
+  has_secret: boolean;
+  secret_mask: string | null;
+  is_enabled: boolean;
+  config: Record<string, unknown>;
+  updated_at: string | null;
+}
+
+export interface UserProfileSettings {
+  username: string;
+  display_name: string;
+  role: string;
+  daily_capacity_minutes: number;
+  nightly_rollover_hour: number;
+  nightly_rollover_minute: number;
+  ics_path: string;
+  integrations: UserIntegrationItem[];
+}
+
+export interface PairingCodeResponse {
+  code: string;
+  setup_path: string;
+  expires_at: string;
 }
 
 export interface EventRecord {

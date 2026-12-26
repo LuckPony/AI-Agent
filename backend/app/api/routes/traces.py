@@ -15,10 +15,10 @@ router = APIRouter(prefix="/api/traces", tags=["traces"])
 async def list_traces(
     limit: int = Query(default=30, ge=1, le=100),
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> AgentTraceListResponse:
     repo = TraceRepository(session)
-    rows = await repo.list_recent(limit=limit)
+    rows = await repo.list_recent(limit=limit, owner_username=current_user)
     return AgentTraceListResponse(
         traces=[AgentTraceRead.model_validate(row) for row in rows]
     )

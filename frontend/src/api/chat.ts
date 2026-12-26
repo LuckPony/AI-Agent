@@ -13,6 +13,7 @@ import type {
   EventRecord,
   KnowledgeRecallItem,
   LedgerHistoryResponse,
+  PairingCodeResponse,
   PendingApproval,
   ReflectionRecord,
   RolloverAction,
@@ -20,6 +21,8 @@ import type {
   ServerPushNotification,
   StreamMetrics,
   TokenResponse,
+  UserIntegrationItem,
+  UserProfileSettings,
   VoiceJobRecord,
   WeeklyAnalyticsResponse,
   WeeklyPlanResponse,
@@ -37,6 +40,107 @@ export async function login(username: string, password: string): Promise<TokenRe
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "登录失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function register(
+  username: string,
+  password: string,
+  displayName: string
+): Promise<TokenResponse> {
+  const res = await fetch("/api/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, display_name: displayName }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "注册失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function exchangePairingCode(code: string): Promise<TokenResponse> {
+  const res = await fetch("/api/auth/pair-exchange", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "配对链接无效或已过期" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchUserProfile(): Promise<UserProfileSettings> {
+  const res = await apiFetch("/api/settings/profile");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "加载个人配置失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function updateUserProfile(payload: {
+  display_name?: string;
+  daily_capacity_minutes?: number;
+  nightly_rollover_hour?: number;
+  nightly_rollover_minute?: number;
+}): Promise<UserProfileSettings> {
+  const res = await apiFetch("/api/settings/profile", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "保存偏好失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function upsertIntegration(
+  provider: string,
+  payload: {
+    config: Record<string, unknown>;
+    secret?: string | null;
+    clear_secret?: boolean;
+    is_enabled?: boolean;
+  }
+): Promise<UserIntegrationItem> {
+  const res = await apiFetch(`/api/settings/integrations/${provider}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "保存绑定配置失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function deleteIntegration(provider: string): Promise<void> {
+  const res = await apiFetch(`/api/settings/integrations/${provider}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "解除绑定失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+}
+
+export async function createDesktopPairingCode(): Promise<PairingCodeResponse> {
+  const res = await apiFetch("/api/settings/pairing-code", {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "生成配对链接失败" }));
     throw new Error(err.detail ?? `HTTP ${res.status}`);
   }
   return res.json();

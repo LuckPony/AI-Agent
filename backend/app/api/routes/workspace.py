@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
+from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.repositories.workspace_repo import WorkspaceLinkRepository
 from app.schemas.workspace import (
     BriefingCardResponse,
@@ -41,7 +42,8 @@ async def fetch_workspace_evidence(
     repo: str = Query(default=""),
     since_days: int = Query(default=7, ge=1, le=30),
     include_notion: bool = Query(default=True),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
 ) -> WorkspaceEvidenceFeedResponse:
     """经 workspace-mcp 拉取本周 GitHub / 本地 Git Commit、本地白名单文档与 Notion 改动。"""
     mcp_calls: list[dict[str, Any]] = []
@@ -52,7 +54,17 @@ async def fetch_workspace_evidence(
     mcp_calls.append(docs_trace)
     raw_items.extend(docs_res.get("items") or [])
 
-    target_repo = (repo or settings.github_default_repo).strip()
+    user_gh_repo = ""
+    user = await UserRepository(session).get_by_username(current_user)
+    if user is not None:
+        gh_int = await IntegrationRepository(session).get_by_provider(user.id, "github")
+        if gh_int is not None and gh_int.is_enabled:
+            user_gh_repo = str((gh_int.config_json or {}).get("repo") or "").strip()
+
+    fallback_repo = (
+        settings.github_default_repo if current_user == settings.admin_username else ""
+    )
+    target_repo = (repo or user_gh_repo or fallback_repo).strip()
     if target_repo:
         gh_res, gh_trace = await mcp_client.fetch_github_commits(
             repo=target_repo, since_days=since_days, max_items=15
@@ -99,10 +111,10 @@ async def link_event_workspace_evidence(
     event_id: UUID,
     payload: EventEvidenceLinkRequest,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> EventEvidenceLinkRead:
     event_repo = EventRepository(session)
-    if await event_repo.get_by_id(event_id) is None:
+    if await event_repo.get_by_id(event_id, owner_username=current_user) is None:
         raise HTTPException(status_code=404, detail="未找到指定日程。")
 
     ws_repo = WorkspaceLinkRepository(session)
@@ -122,8 +134,10 @@ async def link_event_workspace_evidence(
 async def list_event_workspace_evidence(
     event_id: UUID,
     session: AsyncSession = Depends(get_db),
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> EventEvidenceListResponse:
+    if await EventRepository(session).get_by_id(event_id, owner_username=current_user) is None:
+        raise HTTPException(status_code=404, detail="未找到指定日程。")
     ws_repo = WorkspaceLinkRepository(session)
     rows = await ws_repo.list_by_event(event_id)
     return EventEvidenceListResponse(
@@ -136,9 +150,12 @@ async def list_event_workspace_evidence(
 async def trigger_event_briefing(
     event_id: UUID,
     push: bool = Query(default=False),
-    _current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+    current_user: str = Depends(get_current_user),
 ) -> BriefingCardResponse:
     """手动立即生成三源会前作战简报（默认直接返回给前端卡片，push=true 时同步推送 SSE/兜底通道）。"""
+    if await EventRepository(session).get_by_id(event_id, owner_username=current_user) is None:
+        raise HTTPException(status_code=404, detail="未找到指定日程。")
     try:
         payload = await generate_pre_meeting_briefing(event_id, dispatch_notification=push)
     except ValueError as exc:
