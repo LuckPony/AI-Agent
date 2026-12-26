@@ -1,4 +1,4 @@
-.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge mcp-workspace eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a eval-v3b
+.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge mcp-workspace mcp-device eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a eval-v3b eval-v3c
 
 help:
 	@echo "AI 首席幕僚 · Makefile 指令清单"
@@ -11,13 +11,14 @@ help:
 	@echo "  make downgrade        回滚上一版迁移"
 	@echo "  make fmt              自动格式化后端代码"
 	@echo "  make check            一键全量检查 (ruff + mypy + pytest + tsc)"
-	@echo "  make backend          启动 FastAPI 主服务 (8000)"
+	@echo "  make backend          启动 FastAPI 主服务 (8000, 支持 Ctrl+C 2秒内优雅退出)"
 	@echo "  make frontend         启动 PWA 开发服务 (5173)"
 	@echo "  make mcp-calendar     启动独立 calendar-ledger-mcp (8001)"
 	@echo "  make mcp-knowledge    启动独立 knowledge-mcp (8002)"
 	@echo "  make mcp-workspace    启动独立 workspace-mcp (8003)"
+	@echo "  make mcp-device       启动独立 device-probe-mcp (8004)"
 	@echo "  make worker           启动 ARQ 异步语音转写 Worker"
-	@echo "  make eval-v3b         运行 V3b (workspace-mcp + 三源会前简报) 评测"
+	@echo "  make eval-v3c         运行 V3c (跨设备只读巡检 + Enum 白名单) 评测"
 
 install:
 	cd backend && uv sync --dev
@@ -33,7 +34,7 @@ reset-db:
 	docker compose down -v && docker compose up -d && docker compose ps
 
 rev:
-	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v3b_workspace_and_briefing'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
+	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v3c_device_probe_binding'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
 
 migrate:
 	cd backend && uv run alembic upgrade head
@@ -51,7 +52,7 @@ check:
 	cd frontend && npx tsc --noEmit
 
 backend:
-	cd backend && uv run uvicorn app.main:app --reload --port 8000
+	cd backend && uv run uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 2
 
 frontend:
 	cd frontend && npm run dev
@@ -64,6 +65,9 @@ mcp-knowledge:
 
 mcp-workspace:
 	cd backend && uv run python -m app.mcp_servers.workspace_mcp
+
+mcp-device:
+	cd backend && uv run python -m app.mcp_servers.device_probe_mcp
 
 worker:
 	cd backend && uv run arq app.workers.arq_worker.WorkerSettings
@@ -88,3 +92,6 @@ eval-v3a:
 
 eval-v3b:
 	cd backend && uv run python eval/run_v3b_eval.py
+
+eval-v3c:
+	cd backend && uv run python eval/run_v3c_eval.py
