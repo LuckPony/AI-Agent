@@ -18,12 +18,14 @@ from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
 
-BRIEFING_SYSTEM_PROMPT = """你是用户的个人首席幕僚。
-请在重要日程开始前 30~60 分钟，根据以下三源信息为用户整理一张极其精简的「会前作战简报」（不超过 220 字，使用简洁要点列表）：
-1. 上次同类事件的复盘与遗留问题（务必提醒别漏掉）；
-2. 本周已关联或最近的代码 Commit / 文档进展；
-3. 承诺账本中该日程的版本变更提醒。
-严格依据输入事实作答，没有内容的模块直接写“暂无”，严禁编造。"""
+BRIEFING_SYSTEM_PROMPT = """你是用户的私人日程助理。
+请在重要日程开始前，根据以下信息整理一张简洁易读的「会前提醒」（不超过 200 字，使用简洁要点列表）：
+1. 上次复盘与待核对事项（提醒别漏掉）；
+2. 近期相关进展（代码或文档改动，没有则写“暂无”）；
+3. 时间与耗时提醒（若有改期或上次超时，用自然中文提示注意留足时间）。
+严格要求：
+- 仅依据输入事实作答，严禁编造；
+- 严禁出现任何英文状态码或内部开发术语（如 pending、done、v2、reflect、MCP、pgvector、账本版本号等），全部转化为自然亲民的中文表达。"""
 
 
 def build_fallback_briefing_markdown(
@@ -33,30 +35,27 @@ def build_fallback_briefing_markdown(
     evidence: list[dict[str, Any]],
     ledger_versions: list[dict[str, Any]],
 ) -> str:
-    lines = [f"### 会前作战简报：{event_title}"]
+    lines = [f"会前提醒：{event_title}"]
 
     if reflections:
         top = reflections[0]
         issues = top.get("open_issues") or []
         lines.append(f"- **上次复盘**：{str(top.get('summary') or '')[:120]}")
         if issues:
-            lines.append("- **待核对遗留**：" + "；".join(str(x) for x in issues[:3]))
+            lines.append("- **待确认事项**：" + "；".join(str(x) for x in issues[:3]))
     else:
-        lines.append("- **上次复盘**：暂无历史同类复盘记录")
+        lines.append("- **上次复盘**：暂无历史记录")
 
     if evidence:
         ev_titles = "；".join(str(item.get("title") or "")[:50] for item in evidence[:3])
-        lines.append(f"- **近期代码/文档进展**：{ev_titles}")
+        lines.append(f"- **近期进展**：{ev_titles}")
     else:
-        lines.append("- **近期代码/文档进展**：暂无关联 Commit 或文档")
+        lines.append("- **近期进展**：暂无关联进展")
 
     if len(ledger_versions) > 1:
-        latest = ledger_versions[-1]
-        lines.append(
-            f"- **账本轨迹**：已历经 {len(ledger_versions)} 个版本（最新 v{latest.get('version')} · {latest.get('change_type')}）"
-        )
+        lines.append(f"- **日程变更**：该日程近期调整过 {len(ledger_versions) - 1} 次，请注意最新时间安排")
     else:
-        lines.append("- **账本轨迹**：v1 初版（无中途改期）")
+        lines.append("- **日程变更**：按原计划推进，暂无中途改期")
 
     return "\n".join(lines)
 
@@ -125,16 +124,21 @@ async def generate_pre_meeting_briefing(
     ledger_versions, ledger_trace = await mcp_client.get_event_ledger(event_id=str(event.id))
     mcp_calls.append(ledger_trace)
 
-    # 4. 轻量模型汇总精简作战卡片（异常时自动回退确定性模板）
+    # 4. 轻量模型汇总精简会前提醒（异常时自动回退确定性模板）
     briefing_md = ""
     if settings.llm_api_key:
         try:
+            local_start = (
+                event.start_time.astimezone(get_local_tz()).strftime("%Y-%m-%d %H:%M")
+                if event.start_time
+                else "未指定"
+            )
             prompt = (
                 f"日程标题：{event.title}\n"
-                f"开始时间：{event.start_time.isoformat() if event.start_time else '未指定'}\n"
+                f"开始时间：{local_start}\n"
                 f"历史复盘：{reflections[:2]}\n"
-                f"工作区证据：{workspace_evidence[:5]}\n"
-                f"账本版本：{ledger_versions[-3:]}"
+                f"近期代码与文档进展：{workspace_evidence[:5]}\n"
+                f"近期日程调整记录：{ledger_versions[-3:]}"
             )
             llm = ChatOpenAI(
                 base_url=settings.llm_base_url,
@@ -177,7 +181,7 @@ async def generate_pre_meeting_briefing(
         )
         await notifier.dispatch(
             event_type="briefing",
-            title=f"会前作战简报：{event.title}（{time_str} 开始）",
+            title=f"会前提醒：{event.title}（{time_str} 开始）",
             body=briefing_md[:240],
             payload=payload,
         )
