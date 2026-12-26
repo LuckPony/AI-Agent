@@ -1,9 +1,11 @@
 import { apiFetch } from "./client";
 import type {
   AgentTraceRecord,
+  ApplyPlanAResponse,
   ApprovalDecision,
   BriefingCardPayload,
   CalendarSubscribeInfo,
+  CapacityDeferCandidate,
   CommunicationDraft,
   DeviceLaunchResponse,
   DeviceProbePayload,
@@ -19,7 +21,9 @@ import type {
   StreamMetrics,
   TokenResponse,
   VoiceJobRecord,
+  WeeklyAnalyticsResponse,
   WeeklyPlanResponse,
+  WeeklyReportResponse,
   WorkspaceEvidenceFeedResponse,
   WorkspaceEvidenceItem,
 } from "../types";
@@ -51,6 +55,53 @@ export async function fetchWeeklyPlan(weekOffset = 0): Promise<WeeklyPlanRespons
   const res = await apiFetch(`/api/schedule/weekly?week_offset=${weekOffset}`);
   if (!res.ok) {
     throw new Error(`加载周计划失败: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchWeeklyAnalytics(
+  weekOffset = 0
+): Promise<WeeklyAnalyticsResponse> {
+  const res = await apiFetch(`/api/analytics/weekly?week_offset=${weekOffset}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "加载周度容量与工时分析失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function generateWeeklyReport(
+  weekOffset = 0
+): Promise<WeeklyReportResponse> {
+  const res = await apiFetch(`/api/analytics/weekly-report?week_offset=${weekOffset}`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "生成周报草稿失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function applyCapacityPlanA(
+  targetDate: string,
+  items: CapacityDeferCandidate[]
+): Promise<ApplyPlanAResponse> {
+  const res = await apiFetch("/api/analytics/capacity/apply-plan-a", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      target_date: targetDate,
+      items: items.map((item) => ({
+        event_id: item.event_id,
+        suggested_start_time: item.suggested_start_time,
+        suggested_end_time: item.suggested_end_time,
+      })),
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "执行方案 A 失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
   }
   return res.json();
 }
@@ -359,6 +410,8 @@ export interface StreamCallbacks {
   onWeeklyPlan?: (plan: WeeklyPlanResponse) => void;
   onKnowledgeRecalled?: (items: KnowledgeRecallItem[]) => void;
   onDeviceProbe?: (probe: DeviceProbePayload) => void;
+  onAnalyticsCard?: (analytics: WeeklyAnalyticsResponse) => void;
+  onWeeklyReportCard?: (report: WeeklyReportResponse) => void;
   onCommunicationDraft?: (draft: CommunicationDraft) => void;
   onApprovalRequired?: (approval: PendingApproval) => void;
   onDone?: (payload: { parse_error: string | null; metrics: StreamMetrics }) => void;
@@ -390,6 +443,12 @@ function dispatchStreamEvent(
       break;
     case "device_probe":
       callbacks.onDeviceProbe?.(payload.probe as DeviceProbePayload);
+      break;
+    case "analytics_card":
+      callbacks.onAnalyticsCard?.(payload.analytics as WeeklyAnalyticsResponse);
+      break;
+    case "weekly_report_card":
+      callbacks.onWeeklyReportCard?.(payload.report as WeeklyReportResponse);
       break;
     case "communication_draft":
       callbacks.onCommunicationDraft?.(payload as unknown as CommunicationDraft);

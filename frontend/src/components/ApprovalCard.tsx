@@ -1,4 +1,12 @@
-import { AlertTriangle, CalendarClock, CheckCircle2, GitBranch, ShieldAlert, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  Flame,
+  GitBranch,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
 import type { ApprovalDecision, PendingApproval } from "../types";
 
 interface ApprovalCardProps {
@@ -9,11 +17,13 @@ interface ApprovalCardProps {
 
 export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
   const { payload, resolvedDecision } = approval;
+  const capacity = payload.capacity_proposal;
 
   const titleMap: Record<string, string> = {
     time_conflict: "检测到日程时间冲突 · 请审批决策",
     high_authority_guard: "Scope Guard 高权威权限门禁 · 需人工审批",
     dag_cascade: "检测到因果依赖阻塞 · 下游任务预警",
+    capacity_overload: "个人带宽超载 (>100%) · 请选择方案 A 或 B",
   };
 
   return (
@@ -23,6 +33,8 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
           <ShieldAlert className="h-4 w-4 text-rose-600" />
         ) : payload.approval_type === "dag_cascade" ? (
           <GitBranch className="h-4 w-4 text-rose-600" />
+        ) : payload.approval_type === "capacity_overload" ? (
+          <Flame className="h-4 w-4 text-rose-600" />
         ) : (
           <AlertTriangle className="h-4 w-4 text-amber-600" />
         )}
@@ -30,6 +42,47 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
       </div>
 
       <p className="mb-2 text-slate-700">{payload.summary}</p>
+
+      {/* 容量超载 A/B 取舍详情 */}
+      {capacity && (
+        <div className="mb-2.5 space-y-2">
+          <div className="rounded-lg border border-rose-200 bg-rose-50/90 p-2 text-[11px] text-rose-900">
+            <div className="flex items-center justify-between font-semibold">
+              <span>
+                {capacity.target_date}（{capacity.weekday_label}）预计负载{" "}
+                {Math.round(capacity.load_ratio * 100)}%
+              </span>
+              <span>
+                {capacity.projected_minutes}m / {capacity.capacity_minutes}m（超载{" "}
+                {capacity.overtime_hours}h）
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-emerald-200 bg-white/95 p-2.5 text-[11px]">
+            <div className="font-semibold text-emerald-800">{capacity.plan_a_summary}</div>
+            {capacity.plan_a_defer_items.length > 0 && (
+              <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
+                {capacity.plan_a_defer_items.map((item) => (
+                  <div
+                    key={item.event_id}
+                    className="flex items-center justify-between text-slate-600"
+                  >
+                    <span>
+                      • 《{item.title}》（{item.estimated_minutes}m）
+                    </span>
+                    <span className="text-emerald-700">→ 顺延至 {item.suggested_date}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-white/95 p-2.5 text-[11px] text-slate-700">
+            <span className="font-semibold text-amber-900">{capacity.plan_b_summary}</span>
+          </div>
+        </div>
+      )}
 
       {/* 冲突日程列表 */}
       {payload.conflicts && payload.conflicts.length > 0 && (
@@ -54,7 +107,10 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
             受上游推迟影响的下游阻塞任务（标红预警）：
           </div>
           {payload.blocked_downstream.map((d) => (
-            <div key={d.id} className="flex items-center justify-between text-[11px] text-rose-700">
+            <div
+              key={d.id}
+              className="flex items-center justify-between text-[11px] text-rose-700"
+            >
               <span className="font-semibold">● {d.title}</span>
               <span>原计划 {d.start_time?.slice(5, 16).replace("T", " ")}</span>
             </div>
@@ -136,6 +192,27 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
                 className="rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-amber-700 disabled:opacity-50"
               >
                 仅标红下游不顺延
+              </button>
+            </>
+          )}
+
+          {payload.approval_type === "capacity_overload" && (
+            <>
+              <button
+                type="button"
+                disabled={busy || (capacity?.plan_a_defer_items.length ?? 0) === 0}
+                onClick={() => onDecide("capacity_plan_a")}
+                className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              >
+                采纳方案 A（顺延低优）
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onDecide("capacity_plan_b")}
+                className="rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-amber-700 disabled:opacity-50"
+              >
+                采纳方案 B（保留加班）
               </button>
             </>
           )}

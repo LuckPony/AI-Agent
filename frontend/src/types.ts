@@ -190,6 +190,95 @@ export interface DeviceLaunchResponse {
   mcp_call?: McpCallRecord | null;
 }
 
+export interface CapacityDeferCandidate {
+  event_id: string;
+  title: string;
+  authority_level: string;
+  estimated_minutes: number;
+  original_start_time: string | null;
+  suggested_date: string;
+  suggested_start_time: string;
+  suggested_end_time: string;
+}
+
+export interface CapacityTradeoffProposal {
+  target_date: string;
+  weekday_label: string;
+  capacity_minutes: number;
+  existing_minutes: number;
+  incoming_minutes: number;
+  projected_minutes: number;
+  overload_minutes: number;
+  load_ratio: number;
+  plan_a_summary: string;
+  plan_a_defer_items: CapacityDeferCandidate[];
+  plan_b_summary: string;
+  overtime_hours: number;
+}
+
+export interface DayCapacitySummary {
+  date: string;
+  weekday_label: string;
+  is_today: boolean;
+  capacity_minutes: number;
+  scheduled_minutes: number;
+  load_ratio: number;
+  status: "healthy" | "warning" | "overloaded" | string;
+  event_count: number;
+  overload_proposal: CapacityTradeoffProposal | null;
+}
+
+export interface DurationCalibrationItem {
+  event_id: string;
+  title: string;
+  authority_level: string;
+  estimated_minutes: number;
+  actual_minutes: number;
+  delta_minutes: number;
+  bias_ratio: number;
+}
+
+export interface DurationCalibrationReport {
+  sample_count: number;
+  avg_estimated_minutes: number;
+  avg_actual_minutes: number;
+  avg_bias_ratio: number;
+  suggested_multiplier: number;
+  pacing_advice: string;
+  by_authority: Record<string, Record<string, number>>;
+  samples: DurationCalibrationItem[];
+}
+
+export interface WeeklyAnalyticsResponse {
+  week_offset: number;
+  week_start: string;
+  week_end: string;
+  daily_capacity_minutes: number;
+  overloaded_days_count: number;
+  days: DayCapacitySummary[];
+  duration_calibration: DurationCalibrationReport;
+}
+
+export interface WeeklyReportResponse {
+  week_offset: number;
+  week_start: string;
+  week_end: string;
+  completed_count: number;
+  in_progress_count: number;
+  blocked_count: number;
+  next_week_count: number;
+  evidence_count: number;
+  report_markdown: string;
+  mcp_calls: McpCallRecord[];
+  generated_at: string;
+}
+
+export interface ApplyPlanAResponse {
+  updated_count: number;
+  updated_titles: string[];
+  communication_draft: CommunicationDraft | null;
+}
+
 export interface ServerPushNotification {
   event_type: "reminder" | "rollover" | "voice_transcribed" | "briefing" | string;
   title: string;
@@ -204,6 +293,8 @@ export type ApprovalDecision =
   | "approve_change"
   | "cascade_shift"
   | "mark_blocked"
+  | "capacity_plan_a"
+  | "capacity_plan_b"
   | "reject";
 
 export interface ApprovalConflictItem {
@@ -222,11 +313,17 @@ export interface ApprovalDownstreamItem {
 }
 
 export interface ApprovalPayload {
-  approval_type: "time_conflict" | "high_authority_guard" | "dag_cascade" | string;
+  approval_type:
+    | "time_conflict"
+    | "high_authority_guard"
+    | "dag_cascade"
+    | "capacity_overload"
+    | string;
   summary: string;
   conflicts?: ApprovalConflictItem[];
   blocked_downstream?: ApprovalDownstreamItem[];
   suggested_slot?: string;
+  capacity_proposal?: CapacityTradeoffProposal;
 }
 
 export interface PendingApproval {
@@ -310,6 +407,8 @@ export interface ChatMessage {
   recalledKnowledge?: KnowledgeRecallItem[] | null;
   briefingCard?: BriefingCardPayload | null;
   deviceProbe?: DeviceProbePayload | null;
+  analyticsCard?: WeeklyAnalyticsResponse | null;
+  weeklyReportCard?: WeeklyReportResponse | null;
   rolloverCard?: RolloverPayload | null;
   communicationDraft?: CommunicationDraft | null;
   pendingApproval?: PendingApproval | null;

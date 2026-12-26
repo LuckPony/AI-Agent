@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BarChart3,
   BookOpen,
   Calendar,
   CalendarDays,
@@ -27,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  applyCapacityPlanA,
   applyRolloverAction,
   bindEventProbeAlias,
   createEventReflection,
@@ -36,7 +38,9 @@ import {
   fetchIcsSubscribeInfo,
   fetchTodayRollover,
   fetchTraces,
+  fetchWeeklyAnalytics,
   fetchWeeklyPlan,
+  generateWeeklyReport,
   launchWhitelistedApp,
   requestCommunicationDraft,
   resumeApprovalStream,
@@ -46,6 +50,7 @@ import {
   undoEventVersion,
   uploadVoiceNote,
 } from "./api/chat";
+import { AnalyticsReportCard } from "./components/AnalyticsReportCard";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { BriefingCard } from "./components/BriefingCard";
 import { DebugDrawer } from "./components/DebugDrawer";
@@ -61,6 +66,7 @@ import { useAppStore } from "./store/useAppStore";
 import type {
   ApprovalDecision,
   BriefingCardPayload,
+  CapacityTradeoffProposal,
   DeviceProbePayload,
   EventRecord,
   LedgerHistoryResponse,
@@ -75,9 +81,10 @@ const NODE_LABELS: Record<string, string> = {
   query_node: "经 calendar-ledger-mcp 查询周计划...",
   knowledge_recall_node: "经 knowledge-mcp 检索 pgvector 历史复盘...",
   device_probe_node: "经 device-probe-mcp 执行只读巡检/白名单校验...",
+  analytics_node: "计算个人容量负载、工时校准与周报草稿...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
-  guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG 检测...",
+  guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG/容量超载检测...",
   approval_node: "等待人工审批恢复...",
   persist_node: "写入事件主表与承诺账本...",
   reply_node: "生成回复、沟通草稿与 Trace...",
@@ -144,6 +151,8 @@ export default function App() {
   const [evidenceTarget, setEvidenceTarget] = useState<EventRecord | null>(null);
   const [briefingBusyId, setBriefingBusyId] = useState<string | null>(null);
   const [launchingSunlogin, setLaunchingSunlogin] = useState(false);
+  const [reportBusyMsgId, setReportBusyMsgId] = useState<string | null>(null);
+  const [planABusyDate, setPlanABusyDate] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -198,6 +207,12 @@ export default function App() {
         },
         onDeviceProbe: (probe) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, deviceProbe: probe }));
+        },
+        onAnalyticsCard: (analytics) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, analyticsCard: analytics }));
+        },
+        onWeeklyReportCard: (report) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, weeklyReportCard: report }));
         },
         onCommunicationDraft: (draft) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
@@ -444,6 +459,53 @@ export default function App() {
       setIsRecording(true);
     } catch (err) {
       alert(err instanceof Error ? err.message : "无法访问麦克风，请检查浏览器权限。");
+    }
+  };
+
+  const handleOpenAnalytics = async () => {
+    try {
+      const analytics = await fetchWeeklyAnalytics(0);
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `已完成 ${analytics.week_start} ~ ${analytics.week_end} 个人容量负载与工时校准分析（超载 ${analytics.overloaded_days_count} 天）：`,
+        analyticsCard: analytics,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "加载智能分析失败");
+    }
+  };
+
+  const handleGenerateWeeklyReport = async (msgId: string, weekOffset: number) => {
+    setReportBusyMsgId(msgId);
+    try {
+      const report = await generateWeeklyReport(weekOffset);
+      updateMessage(msgId, (m) => ({ ...m, weeklyReportCard: report }));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "生成周报草稿失败");
+    } finally {
+      setReportBusyMsgId(null);
+    }
+  };
+
+  const handleApplyPlanA = async (msgId: string, proposal: CapacityTradeoffProposal) => {
+    setPlanABusyDate(proposal.target_date);
+    try {
+      const result = await applyCapacityPlanA(
+        proposal.target_date,
+        proposal.plan_a_defer_items
+      );
+      const refreshed = await fetchWeeklyAnalytics(0);
+      updateMessage(msgId, (m) => ({
+        ...m,
+        analyticsCard: refreshed,
+        communicationDraft: result.communication_draft ?? m.communicationDraft,
+      }));
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "执行方案 A 失败");
+    } finally {
+      setPlanABusyDate(null);
     }
   };
 
@@ -780,7 +842,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V3c · 跨设备只读巡检 + 向日葵白名单</span>
+              <span>V4 · 容量A/B取舍 + 估时校准 + 自动周报</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -798,6 +860,14 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleOpenAnalytics}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 shadow-sm transition hover:bg-emerald-100"
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            分析/周报
+          </button>
           <button
             type="button"
             onClick={handleOpenDeviceProbe}
@@ -860,7 +930,9 @@ export default function App() {
           const authBadge = msg.eventCreated
             ? AUTHORITY_BADGE[msg.eventCreated.authority_level] ?? AUTHORITY_BADGE.medium
             : null;
-          const isWideCard = Boolean(msg.weeklyPlan);
+          const isWideCard = Boolean(
+            msg.weeklyPlan || msg.analyticsCard || msg.weeklyReportCard
+          );
           const voice = msg.voiceNote;
           const isPlaying = playingVoiceId === msg.id;
 
@@ -951,6 +1023,19 @@ export default function App() {
                       }
                       onGenerateDraft={handleGenerateDraftForEvent}
                       onCopyIcs={handleCopyIcs}
+                    />
+                  )}
+
+                  {(msg.analyticsCard || msg.weeklyReportCard) && (
+                    <AnalyticsReportCard
+                      analytics={msg.analyticsCard}
+                      report={msg.weeklyReportCard}
+                      reportLoading={reportBusyMsgId === msg.id}
+                      planABusyDate={planABusyDate}
+                      onGenerateReport={(offset) =>
+                        handleGenerateWeeklyReport(msg.id, offset)
+                      }
+                      onApplyPlanA={(proposal) => handleApplyPlanA(msg.id, proposal)}
                     />
                   )}
 
@@ -1122,7 +1207,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法、问「今天的日程」「查一下电脑GPU进度」「打开向日葵」，或点击录音/上传截图..."
+              placeholder="输入日程想法、问「分析本周负载」「生成本周周报」「今天的日程」「查一下GPU进度」，或录音/发图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
