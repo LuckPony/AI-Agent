@@ -6,6 +6,7 @@ import {
   Calendar,
   CalendarDays,
   Clock,
+  Cpu,
   FileCode2,
   History,
   ImagePlus,
@@ -19,6 +20,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Terminal,
   Volume2,
   Wifi,
   WifiOff,
@@ -26,13 +28,16 @@ import {
 } from "lucide-react";
 import {
   applyRolloverAction,
+  bindEventProbeAlias,
   createEventReflection,
+  fetchDeviceProbe,
   fetchEventLedger,
   fetchEvents,
   fetchIcsSubscribeInfo,
   fetchTodayRollover,
   fetchTraces,
   fetchWeeklyPlan,
+  launchWhitelistedApp,
   requestCommunicationDraft,
   resumeApprovalStream,
   streamChat,
@@ -44,6 +49,7 @@ import {
 import { ApprovalCard } from "./components/ApprovalCard";
 import { BriefingCard } from "./components/BriefingCard";
 import { DebugDrawer } from "./components/DebugDrawer";
+import { DeviceProbeCard } from "./components/DeviceProbeCard";
 import { DraftCopyBox } from "./components/DraftCopyBox";
 import { KnowledgeRecallCard } from "./components/KnowledgeRecallCard";
 import { LoginView } from "./components/LoginView";
@@ -55,6 +61,7 @@ import { useAppStore } from "./store/useAppStore";
 import type {
   ApprovalDecision,
   BriefingCardPayload,
+  DeviceProbePayload,
   EventRecord,
   LedgerHistoryResponse,
   PendingApproval,
@@ -67,6 +74,7 @@ const NODE_LABELS: Record<string, string> = {
   route_node: "前置噪音剪枝与意图分流...",
   query_node: "经 calendar-ledger-mcp 查询周计划...",
   knowledge_recall_node: "经 knowledge-mcp 检索 pgvector 历史复盘...",
+  device_probe_node: "经 device-probe-mcp 执行只读巡检/白名单校验...",
   parse_node: "锚定周历 + 多模态解析中...",
   validate_node: "Pydantic 双层语义校验中...",
   guard_and_conflict_node: "Scope Guard 门禁 + 冲突/DAG 检测...",
@@ -135,6 +143,7 @@ export default function App() {
   const [reflectBusy, setReflectBusy] = useState(false);
   const [evidenceTarget, setEvidenceTarget] = useState<EventRecord | null>(null);
   const [briefingBusyId, setBriefingBusyId] = useState<string | null>(null);
+  const [launchingSunlogin, setLaunchingSunlogin] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -186,6 +195,9 @@ export default function App() {
         },
         onKnowledgeRecalled: (items) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, recalledKnowledge: items }));
+        },
+        onDeviceProbe: (probe) => {
+          updateMessage(assistantMsgId, (m) => ({ ...m, deviceProbe: probe }));
         },
         onCommunicationDraft: (draft) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, communicationDraft: draft }));
@@ -301,10 +313,12 @@ export default function App() {
           applyVoiceTranscriptRef.current(jobId, status, transcript, errorMessage);
         }
       } else {
+        const attachedProbe = notif.payload?.device_probe as DeviceProbePayload | undefined;
         addMessage({
           id: crypto.randomUUID(),
           role: "assistant",
           content: `🔔 ${notif.title}\n${notif.body}`,
+          deviceProbe: attachedProbe ?? null,
         });
       }
       queryClient.invalidateQueries({ queryKey: ["events"] });
@@ -386,7 +400,6 @@ export default function App() {
         const audioUrl = URL.createObjectURL(audioBlob);
         const voiceMsgId = crypto.randomUUID();
 
-        // 微信风语音消息气泡：仅展示秒数语音条 + 简洁“处理中...”，隐藏所有后台队列细节
         addMessage({
           id: voiceMsgId,
           role: "user",
@@ -431,6 +444,51 @@ export default function App() {
       setIsRecording(true);
     } catch (err) {
       alert(err instanceof Error ? err.message : "无法访问麦克风，请检查浏览器权限。");
+    }
+  };
+
+  const handleOpenDeviceProbe = async () => {
+    try {
+      const probe = await fetchDeviceProbe();
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "已完成跨设备只读状态巡检：",
+        deviceProbe: probe,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "设备巡检失败");
+    }
+  };
+
+  const handleLaunchSunlogin = async () => {
+    if (launchingSunlogin) return;
+    setLaunchingSunlogin(true);
+    try {
+      const res = await launchWhitelistedApp("sunlogin", "用户在 PWA 巡检卡片点击远程协助");
+      addMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: res.message,
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "启动失败");
+    } finally {
+      setLaunchingSunlogin(false);
+    }
+  };
+
+  const handleBindProbeAlias = async (ev: EventRecord) => {
+    const input = window.prompt(
+      `为「${ev.title}」绑定实验日志别名（需在 backend/.env 的 DEVICE_EXPERIMENT_LOGS 中注册，留空则解绑）：`,
+      ev.probe_log_alias ?? ""
+    );
+    if (input === null) return;
+    try {
+      await bindEventProbeAlias(ev.id, input.trim() || null);
+      await queryClient.invalidateQueries({ queryKey: ["events"] });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "绑定失败");
     }
   };
 
@@ -722,7 +780,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span>V3b · workspace-mcp + 会前作战简报 + 微信风语音</span>
+              <span>V3c · 跨设备只读巡检 + 向日葵白名单</span>
               <span
                 className={`inline-flex items-center gap-0.5 ${
                   notifConnected ? "text-emerald-600" : "text-amber-600"
@@ -740,6 +798,14 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleOpenDeviceProbe}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-medium text-sky-700 shadow-sm transition hover:bg-sky-100"
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            设备巡检
+          </button>
           <button
             type="button"
             onClick={() => handleOpenWeeklyPlan(0)}
@@ -893,6 +959,14 @@ export default function App() {
                   )}
 
                   {msg.briefingCard && <BriefingCard briefing={msg.briefingCard} />}
+
+                  {msg.deviceProbe && (
+                    <DeviceProbeCard
+                      probe={msg.deviceProbe}
+                      launching={launchingSunlogin}
+                      onLaunchSunlogin={handleLaunchSunlogin}
+                    />
+                  )}
 
                   {msg.rolloverCard && (
                     <RolloverCard
@@ -1048,7 +1122,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="输入日程想法、问「本周计划」「上次组会提了什么问题」，或点击录音/上传截图..."
+              placeholder="输入日程想法、问「今天的日程」「查一下电脑GPU进度」「打开向日葵」，或点击录音/上传截图..."
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white"
             />
 
@@ -1141,6 +1215,11 @@ export default function App() {
                           工时：预估 {ev.estimated_minutes}m / 实际 {ev.actual_minutes}m
                         </div>
                       )}
+                      {ev.probe_log_alias && (
+                        <div className="mt-0.5 text-[11px] text-sky-700">
+                          绑定巡检日志：{ev.probe_log_alias}
+                        </div>
+                      )}
                       {ev.location && (
                         <div className="mt-0.5 text-slate-500">
                           地点：{ev.location}
@@ -1183,6 +1262,14 @@ export default function App() {
                             <Sparkles className="h-3 w-3" />
                           )}
                           会前简报
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBindProbeAlias(ev)}
+                          className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100"
+                        >
+                          <Terminal className="h-3 w-3" />
+                          绑定日志
                         </button>
                         <button
                           type="button"

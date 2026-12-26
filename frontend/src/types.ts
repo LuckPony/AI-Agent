@@ -21,6 +21,7 @@ export interface EventRecord {
   is_hard_ddl: boolean;
   estimated_minutes: number;
   actual_minutes: number | null;
+  probe_log_alias: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -170,6 +171,25 @@ export interface BriefingCardPayload {
   generated_at: string;
 }
 
+export interface DeviceProbePayload {
+  gpu_summary: string;
+  active_processes: string[];
+  log_alias?: string | null;
+  log_tail?: string;
+  has_error?: boolean;
+  error_summary?: string;
+  registered_log_aliases?: string[];
+  checked_at: string;
+  mcp_calls?: McpCallRecord[];
+}
+
+export interface DeviceLaunchResponse {
+  app: string;
+  launched: boolean;
+  message: string;
+  mcp_call?: McpCallRecord | null;
+}
+
 export interface ServerPushNotification {
   event_type: "reminder" | "rollover" | "voice_transcribed" | "briefing" | string;
   title: string;
@@ -289,6 +309,7 @@ export interface ChatMessage {
   weeklyPlan?: WeeklyPlanResponse | null;
   recalledKnowledge?: KnowledgeRecallItem[] | null;
   briefingCard?: BriefingCardPayload | null;
+  deviceProbe?: DeviceProbePayload | null;
   rolloverCard?: RolloverPayload | null;
   communicationDraft?: CommunicationDraft | null;
   pendingApproval?: PendingApproval | null;

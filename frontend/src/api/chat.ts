@@ -5,6 +5,8 @@ import type {
   BriefingCardPayload,
   CalendarSubscribeInfo,
   CommunicationDraft,
+  DeviceLaunchResponse,
+  DeviceProbePayload,
   EventEvidenceLinkRecord,
   EventRecord,
   KnowledgeRecallItem,
@@ -235,6 +237,48 @@ export async function triggerEventBriefing(
   return res.json();
 }
 
+export async function fetchDeviceProbe(logAlias?: string): Promise<DeviceProbePayload> {
+  const qs = logAlias ? `?log_alias=${encodeURIComponent(logAlias)}` : "";
+  const res = await apiFetch(`/api/device/probe${qs}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "跨设备巡检失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function launchWhitelistedApp(
+  app: "sunlogin",
+  reason: string
+): Promise<DeviceLaunchResponse> {
+  const res = await apiFetch("/api/device/launch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ app, reason }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "应用启动被拦截" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function bindEventProbeAlias(
+  eventId: string,
+  probeLogAlias: string | null
+): Promise<EventRecord> {
+  const res = await apiFetch(`/api/events/${eventId}/probe-binding`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ probe_log_alias: probeLogAlias }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "绑定日志别名失败" }));
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function fetchEventLedger(eventId: string): Promise<LedgerHistoryResponse> {
   const res = await apiFetch(`/api/events/${eventId}/ledger`);
   if (!res.ok) {
@@ -314,6 +358,7 @@ export interface StreamCallbacks {
   onEventCreated?: (event: EventRecord) => void;
   onWeeklyPlan?: (plan: WeeklyPlanResponse) => void;
   onKnowledgeRecalled?: (items: KnowledgeRecallItem[]) => void;
+  onDeviceProbe?: (probe: DeviceProbePayload) => void;
   onCommunicationDraft?: (draft: CommunicationDraft) => void;
   onApprovalRequired?: (approval: PendingApproval) => void;
   onDone?: (payload: { parse_error: string | null; metrics: StreamMetrics }) => void;
@@ -342,6 +387,9 @@ function dispatchStreamEvent(
       callbacks.onKnowledgeRecalled?.(
         (payload.items as KnowledgeRecallItem[]) ?? []
       );
+      break;
+    case "device_probe":
+      callbacks.onDeviceProbe?.(payload.probe as DeviceProbePayload);
       break;
     case "communication_draft":
       callbacks.onCommunicationDraft?.(payload as unknown as CommunicationDraft);
@@ -404,7 +452,7 @@ export async function resumeApprovalStream(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
-    throw new Error(err.detail ?? `HTTP ${response.status}`);
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
   }
 
   await consumeSseStream(response, (eventName, payload) =>
