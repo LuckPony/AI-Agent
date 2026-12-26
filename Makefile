@@ -1,4 +1,4 @@
-.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a
+.PHONY: help install up down reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge mcp-workspace eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a eval-v3b
 
 help:
 	@echo "AI 首席幕僚 · Makefile 指令清单"
@@ -15,8 +15,9 @@ help:
 	@echo "  make frontend         启动 PWA 开发服务 (5173)"
 	@echo "  make mcp-calendar     启动独立 calendar-ledger-mcp (8001)"
 	@echo "  make mcp-knowledge    启动独立 knowledge-mcp (8002)"
+	@echo "  make mcp-workspace    启动独立 workspace-mcp (8003)"
 	@echo "  make worker           启动 ARQ 异步语音转写 Worker"
-	@echo "  make eval-v3a         运行 V3a (FastMCP + pgvector) 评测"
+	@echo "  make eval-v3b         运行 V3b (workspace-mcp + 三源会前简报) 评测"
 
 install:
 	cd backend && uv sync --dev
@@ -32,7 +33,7 @@ reset-db:
 	docker compose down -v && docker compose up -d && docker compose ps
 
 rev:
-	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v3a_reflections_pgvector_voice'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
+	cd backend && uv run python -c "import pathlib, sys; m = sys.argv[1].strip(); assert m, '请传入迁移名，例如: make rev m=v3b_workspace_and_briefing'; pathlib.Path('alembic/versions').mkdir(parents=True, exist_ok=True)" "$(m)" && uv run alembic revision --autogenerate -m "$(m)"
 
 migrate:
 	cd backend && uv run alembic upgrade head
@@ -61,6 +62,9 @@ mcp-calendar:
 mcp-knowledge:
 	cd backend && uv run python -m app.mcp_servers.knowledge_mcp
 
+mcp-workspace:
+	cd backend && uv run python -m app.mcp_servers.workspace_mcp
+
 worker:
 	cd backend && uv run arq app.workers.arq_worker.WorkerSettings
 
@@ -81,3 +85,6 @@ eval-v3:
 
 eval-v3a:
 	cd backend && uv run python eval/run_v3a_eval.py
+
+eval-v3b:
+	cd backend && uv run python eval/run_v3b_eval.py
