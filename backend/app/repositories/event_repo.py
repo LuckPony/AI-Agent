@@ -372,19 +372,17 @@ class EventRepository:
         day_start: datetime,
         day_end: datetime,
         *,
-        owner_username: str = "admin",
+        owner_username: str | None = "admin",
     ) -> list[Event]:
-        stmt = (
-            select(Event)
-            .where(
-                Event.owner_username == owner_username,
-                Event.status.in_(["pending", "in_progress", "blocked"]),
-                Event.start_time.is_not(None),
-                Event.start_time >= day_start,
-                Event.start_time < day_end,
-            )
-            .order_by(asc(Event.start_time))
+        stmt = select(Event).where(
+            Event.status.in_(["pending", "in_progress", "blocked"]),
+            Event.start_time.is_not(None),
+            Event.start_time >= day_start,
+            Event.start_time < day_end,
         )
+        if owner_username is not None:
+            stmt = stmt.where(Event.owner_username == owner_username)
+        stmt = stmt.order_by(asc(Event.start_time))
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 

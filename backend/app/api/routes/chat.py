@@ -136,6 +136,9 @@ async def notifications_stream(
                         raw_data = msg.get("data")
                         try:
                             parsed = json.loads(str(raw_data))
+                            target_user = parsed.get("target_user")
+                            if target_user and str(target_user) != current_user:
+                                continue
                             event_name = str(parsed.get("event_type") or "notification")
                             yield format_sse(event_name, parsed)
                             idle_ticks = 0

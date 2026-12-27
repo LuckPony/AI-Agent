@@ -274,10 +274,15 @@ async def _query_events_in_range(
 async def _build_weekly_plan_payload(
     now_dt: datetime,
     week_offset: int = 0,
+    *,
+    owner_username: str | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any]] | None:
     _ = now_dt
     try:
-        return await mcp_client.get_weekly_plan(week_offset=week_offset)
+        return await mcp_client.get_weekly_plan(
+            week_offset=week_offset,
+            owner_username=owner_username,
+        )
     except Exception as exc:
         logger.warning("weekly_plan_query_skipped", error=str(exc))
         return None
@@ -286,8 +291,14 @@ async def _build_weekly_plan_payload(
 async def _search_knowledge_via_mcp(
     query: str,
     top_k: int = 3,
+    *,
+    owner_username: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    return await mcp_client.search_reflections(query=query, top_k=top_k)
+    return await mcp_client.search_reflections(
+        query=query,
+        top_k=top_k,
+        owner_username=owner_username,
+    )
 
 
 async def _probe_device_via_mcp(
@@ -661,12 +672,15 @@ async def query_node(state: AgentState) -> AgentState:
         end_dt = day_start + timedelta(days=1)
         label = f"今天（{start_dt.strftime('%Y-%m-%d')}）"
 
-    tok = _active_owner_var.set(state.get("owner_username") or "admin")
+    owner = state.get("owner_username") or "admin"
+    tok = _active_owner_var.set(owner)
     try:
         rows = await _query_events_in_range(start_dt, end_dt)
     finally:
         _active_owner_var.reset(tok)
-    raw_weekly = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
+    raw_weekly = await _build_weekly_plan_payload(
+        now_dt, week_offset=week_offset, owner_username=owner
+    )
     mcp_calls = list(state.get("mcp_calls") or [])
     if isinstance(raw_weekly, tuple):
         weekly_plan, mcp_trace = raw_weekly
@@ -847,7 +861,10 @@ async def knowledge_recall_node(state: AgentState) -> AgentState:
     t0 = time.perf_counter()
     user_text = (state.get("user_text") or "").strip()
 
-    items, mcp_trace = await _search_knowledge_via_mcp(query=user_text, top_k=3)
+    owner = state.get("owner_username") or "admin"
+    items, mcp_trace = await _search_knowledge_via_mcp(
+        query=user_text, top_k=3, owner_username=owner
+    )
     mcp_calls = list(state.get("mcp_calls") or [])
     mcp_calls.append(mcp_trace)
 

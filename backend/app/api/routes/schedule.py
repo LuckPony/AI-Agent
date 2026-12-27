@@ -180,10 +180,10 @@ async def get_today_rollover(
 
 @router.post("/rollover/trigger")
 async def manually_trigger_rollover(
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    """手动立即触发一次晚间结转推送（便于随时验证 SSE 实时卡片推送与兜底通道）。"""
-    return await trigger_nightly_rollover()
+    """手动立即触发当前用户的晚间结转推送（便于随时验证 SSE 实时卡片推送与兜底通道）。"""
+    return await trigger_nightly_rollover(owner_username=current_user)
 
 
 @router.post("/rollover/action", response_model=EventRead)

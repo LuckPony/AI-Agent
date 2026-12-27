@@ -11,6 +11,7 @@ import httpx
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.redis_lock import get_redis
+from app.services.tenant_integrations import resolve_user_feishu_webhook
 
 logger = get_logger(__name__)
 
@@ -25,6 +26,7 @@ class Notifier(Protocol):
         title: str,
         body: str,
         payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
     ) -> bool: ...
 
 
@@ -38,6 +40,7 @@ class RedisSSENotifier:
         title: str,
         body: str,
         payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
     ) -> bool:
         try:
             message = json.dumps(
@@ -46,6 +49,7 @@ class RedisSSENotifier:
                     "title": title,
                     "body": body,
                     "payload": payload or {},
+                    "target_user": target_user,
                 },
                 ensure_ascii=False,
             )
@@ -58,7 +62,7 @@ class RedisSSENotifier:
 
 
 class FeishuWebhookNotifier:
-    """飞书自定义机器人 Webhook 兜底通道（iOS/国产手机 PWA 杀后台时保底触达）。"""
+    """飞书自定义机器人 Webhook 兜底通道（按租户加密读取，绝不串发他人群聊）。"""
 
     async def send(
         self,
@@ -67,14 +71,16 @@ class FeishuWebhookNotifier:
         title: str,
         body: str,
         payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
     ) -> bool:
         _ = (event_type, payload)
-        if not settings.feishu_webhook_url:
+        webhook_url = await resolve_user_feishu_webhook(target_user or "")
+        if not webhook_url:
             return False
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(
-                    settings.feishu_webhook_url,
+                    webhook_url,
                     json={
                         "msg_type": "text",
                         "content": {"text": f"【AI 首席幕僚】{title}\n{body}"},
@@ -108,8 +114,12 @@ class SMTPEmailNotifier:
         title: str,
         body: str,
         payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
     ) -> bool:
         _ = (event_type, payload)
+        # 仅在未指定租户或目标为管理员本人时走服务端全局 SMTP
+        if target_user and target_user != settings.admin_username:
+            return False
         if not (settings.smtp_host and settings.smtp_to):
             return False
         try:
@@ -133,6 +143,7 @@ class CompositeNotifier:
         title: str,
         body: str,
         payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
     ) -> dict[str, bool]:
         results: dict[str, bool] = {}
         for ch in self._channels:
@@ -142,8 +153,15 @@ class CompositeNotifier:
                 title=title,
                 body=body,
                 payload=payload,
+                target_user=target_user,
             )
-        logger.info("notification_dispatched", event_type=event_type, title=title, results=results)
+        logger.info(
+            "notification_dispatched",
+            event_type=event_type,
+            title=title,
+            target_user=target_user,
+            results=results,
+        )
         return results
 
 

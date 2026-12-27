@@ -50,6 +50,7 @@ async def process_voice_job(job_id_str: str) -> dict[str, Any]:
                     "status": "completed",
                     "transcript": transcript,
                 },
+                target_user=job.owner_username,
             )
             logger.info("voice_job_completed", job_id=job_id_str, chars=len(transcript))
             return {"status": "completed", "job_id": job_id_str, "transcript": transcript}
@@ -66,6 +67,7 @@ async def process_voice_job(job_id_str: str) -> dict[str, Any]:
                     "status": "failed",
                     "error_message": err_msg,
                 },
+                target_user=job.owner_username,
             )
             logger.warning("voice_job_failed", job_id=job_id_str, error=err_msg)
             return {"status": "failed", "job_id": job_id_str, "error": err_msg}

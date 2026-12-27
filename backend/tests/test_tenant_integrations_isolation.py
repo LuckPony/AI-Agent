@@ -169,3 +169,207 @@ async def test_resolve_user_notion_token_strict_isolation(
         await ti_mod.resolve_user_notion_token(settings.admin_username)
         == "secret_global_admin_notion"
     )
+
+
+@pytest.mark.asyncio
+async def test_feishu_and_sse_notifier_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from app.core import notifier as notifier_mod
+
+    sent_urls: list[str] = []
+
+    class FakeResp:
+        status_code = 200
+
+    class FakeHttpClient:
+        def __init__(self, timeout: float = 8.0):
+            _ = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url: str, json=None):
+            _ = json
+            sent_urls.append(url)
+            return FakeResp()
+
+    async def fake_resolve_feishu(owner: str = "") -> str:
+        if owner == "alice@example.com":
+            return "https://open.feishu.cn/open-apis/bot/v2/hook/alice"
+        return ""
+
+    monkeypatch.setattr(notifier_mod, "resolve_user_feishu_webhook", fake_resolve_feishu)
+    monkeypatch.setattr(notifier_mod.httpx, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(settings, "feishu_webhook_url", "https://open.feishu.cn/global-admin")
+
+    feishu = notifier_mod.FeishuWebhookNotifier()
+    assert (
+        await feishu.send(
+            event_type="reminder",
+            title="t",
+            body="b",
+            target_user="alice@example.com",
+        )
+        is True
+    )
+    assert sent_urls == ["https://open.feishu.cn/open-apis/bot/v2/hook/alice"]
+
+    assert (
+        await feishu.send(
+            event_type="reminder",
+            title="t",
+            body="b",
+            target_user="bob@example.com",
+        )
+        is False
+    )
+    assert len(sent_urls) == 1
+
+    # RedisSSENotifier 必须将 target_user 写入发布消息
+    published: list[dict[str, object]] = []
+
+    class FakeRedis:
+        async def publish(self, _channel: str, message: str):
+            published.append(json.loads(message))
+
+    monkeypatch.setattr(notifier_mod, "get_redis", lambda: FakeRedis())
+    sse = notifier_mod.RedisSSENotifier()
+    assert (
+        await sse.send(
+            event_type="reminder",
+            title="hello",
+            body="world",
+            target_user="alice@example.com",
+        )
+        is True
+    )
+    assert published[0]["target_user"] == "alice@example.com"
+
+
+@pytest.mark.asyncio
+async def test_nightly_rollover_groups_by_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from app.workers import scheduler as sched_mod
+
+    now = datetime.now(UTC)
+
+    def mk_event(owner: str, title: str):
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            owner_username=owner,
+            title=title,
+            start_time=now,
+            end_time=now,
+            location=None,
+            source_type="text",
+            source_text=None,
+            image_object_key=None,
+            notes=None,
+            status="pending",
+            authority_level="medium",
+            is_hard_ddl=False,
+            estimated_minutes=60,
+            actual_minutes=None,
+            probe_log_alias=None,
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+
+    all_rows = [
+        mk_event("alice@example.com", "Alice Task 1"),
+        mk_event("bob@example.com", "Bob Task 1"),
+    ]
+
+    class FakeSessionCM:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeEventRepo:
+        def __init__(self, _session):
+            pass
+
+        async def list_today_unfinished(self, _start, _end, owner_username=None):
+            if owner_username is None:
+                return all_rows
+            return [r for r in all_rows if r.owner_username == owner_username]
+
+    dispatched: list[tuple[str | None, list[str]]] = []
+
+    async def fake_dispatch(*, event_type, title, body, payload=None, target_user=None):
+        _ = (event_type, title, body)
+        evs = (payload or {}).get("events") or []
+        dispatched.append((target_user, [str(e["title"]) for e in evs]))
+        return {}
+
+    monkeypatch.setattr(sched_mod, "AsyncSessionLocal", lambda: FakeSessionCM())
+    monkeypatch.setattr(sched_mod, "EventRepository", FakeEventRepo)
+    monkeypatch.setattr(sched_mod.notifier, "dispatch", fake_dispatch)
+
+    res = await sched_mod.trigger_nightly_rollover()
+    assert res["dispatched_users"] == 2
+    assert ("alice@example.com", ["Alice Task 1"]) in dispatched
+    assert ("bob@example.com", ["Bob Task 1"]) in dispatched
+
+
+@pytest.mark.asyncio
+async def test_mcp_calendar_and_knowledge_forward_owner_username(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.mcp_servers import calendar_ledger_mcp as cal_mcp
+    from app.mcp_servers import knowledge_mcp as kn_mcp
+
+    seen_cal: list[str | None] = []
+    seen_kn: list[str | None] = []
+
+    class FakeSessionCM:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeEventRepo:
+        def __init__(self, _session):
+            pass
+
+        async def list_events_in_range(self, _s, _e, owner_username=None):
+            seen_cal.append(owner_username)
+            return []
+
+        async def list_unscheduled_active(self, limit=30, owner_username=None):
+            _ = limit
+            seen_cal.append(owner_username)
+            return []
+
+    class FakeReflRepo:
+        def __init__(self, _session):
+            pass
+
+        async def search_semantic(self, *, owner_username=None, **_kwargs):
+            seen_kn.append(owner_username)
+            return []
+
+    async def fake_embed(_text: str):
+        return [0.0, 0.0], "mock"
+
+    monkeypatch.setattr(cal_mcp, "AsyncSessionLocal", lambda: FakeSessionCM())
+    monkeypatch.setattr(cal_mcp, "EventRepository", FakeEventRepo)
+    await cal_mcp.handle_get_weekly_plan(week_offset=0, owner_username="alice@example.com")
+    assert seen_cal == ["alice@example.com", "alice@example.com"]
+
+    monkeypatch.setattr(kn_mcp, "AsyncSessionLocal", lambda: FakeSessionCM())
+    monkeypatch.setattr(kn_mcp, "ReflectionRepository", FakeReflRepo)
+    monkeypatch.setattr(kn_mcp, "embed_text", fake_embed)
+    await kn_mcp.handle_search_reflections(query="答辩", owner_username="alice@example.com")
+    assert seen_kn == ["alice@example.com"]

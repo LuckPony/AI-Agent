@@ -144,13 +144,19 @@ class MCPToolClient:
         self,
         *,
         week_offset: int = 0,
+        owner_username: str | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        args: dict[str, Any] = {"week_offset": week_offset}
+        if owner_username is not None:
+            args["owner_username"] = owner_username
         data, trace = await self._invoke_with_fallback(
             server_name="calendar-ledger-mcp",
             server_url=settings.mcp_calendar_url,
             tool_name="get_weekly_plan",
-            arguments={"week_offset": week_offset},
-            fallback_fn=lambda: handle_get_weekly_plan(week_offset=week_offset),
+            arguments=args,
+            fallback_fn=lambda: handle_get_weekly_plan(
+                week_offset=week_offset, owner_username=owner_username
+            ),
             count_key="total_events",
         )
         return (data if data else None), trace
@@ -178,6 +184,7 @@ class MCPToolClient:
         category: str | None = None,
         days_back: int = 90,
         top_k: int = 3,
+        owner_username: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         args: dict[str, Any] = {
             "query": query,
@@ -188,6 +195,8 @@ class MCPToolClient:
             args["event_id"] = event_id
         if category:
             args["category"] = category
+        if owner_username is not None:
+            args["owner_username"] = owner_username
 
         data, trace = await self._invoke_with_fallback(
             server_name="knowledge-mcp",
@@ -200,6 +209,7 @@ class MCPToolClient:
                 category=category,
                 days_back=days_back,
                 top_k=top_k,
+                owner_username=owner_username,
             ),
             count_key="items",
         )

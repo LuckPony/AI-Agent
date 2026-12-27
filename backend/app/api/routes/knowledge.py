@@ -86,6 +86,7 @@ async def search_knowledge_reflections(
         category=payload.category,
         days_back=payload.days_back,
         top_k=max(payload.top_k * 3, payload.top_k),
+        owner_username=current_user,
     )
     owned_rows = await EventRepository(session).list_events(limit=200, owner_username=current_user)
     owned_ids = {str(ev.id) for ev in owned_rows}

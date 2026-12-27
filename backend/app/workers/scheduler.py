@@ -89,6 +89,7 @@ async def scan_upcoming_reminders() -> int:
                 title=f"提前10分钟提醒：{ev.title}",
                 body=body,
                 payload=payload,
+                target_user=ev.owner_username,
             )
             await repo.mark_reminder_sent(ev, now)
             sent_count += 1
@@ -121,40 +122,76 @@ async def scan_pre_meeting_briefings() -> int:
     return sent_count
 
 
-async def trigger_nightly_rollover() -> dict[str, object]:
-    """汇总当天尚未完成的事项并推送晚间结转轻提示卡（支持一键顺延或核销，防止僵尸列表）。"""
+async def trigger_nightly_rollover(owner_username: str | None = None) -> dict[str, object]:
+    """汇总当天尚未完成的事项并按租户隔离推送晚间结转轻提示卡。"""
     now = get_now()
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = day_start + timedelta(days=1)
 
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        rows = await repo.list_today_unfinished(day_start, day_end)
+        rows = await repo.list_today_unfinished(
+            day_start, day_end, owner_username=owner_username
+        )
+
+    if owner_username is not None:
         items = [EventRead.model_validate(r).model_dump(mode="json") for r in rows]
+        payload: dict[str, object] = {
+            "date": day_start.date().isoformat(),
+            "unfinished_count": len(items),
+            "events": items,
+        }
+        if items:
+            titles = "、".join(str(x["title"]) for x in items[:4])
+            suffix = f" 等 {len(items)} 项" if len(items) > 4 else ""
+            await notifier.dispatch(
+                event_type="rollover",
+                title=f"晚间结转提醒：今日尚有 {len(items)} 项未完成",
+                body=f"未勾掉事项：{titles}{suffix}。可在 PWA 卡片一键顺延至明天或核销完成。",
+                payload=payload,
+                target_user=owner_username,
+            )
+        else:
+            await notifier.dispatch(
+                event_type="rollover",
+                title="晚间结转：今日日程已全部清空！",
+                body="今天没有遗留未完成事项，好好休息吧。",
+                payload=payload,
+                target_user=owner_username,
+            )
+        return payload
 
-    payload = {
-        "date": day_start.date().isoformat(),
-        "unfinished_count": len(items),
-        "events": items,
-    }
+    # 定时群发模式：严格按 owner_username 分组推送，绝不把 A 的待办发给 B
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        owner = str(row.owner_username)
+        grouped.setdefault(owner, []).append(
+            EventRead.model_validate(row).model_dump(mode="json")
+        )
 
-    if items:
+    dispatched_users = 0
+    for owner, items in grouped.items():
+        user_payload: dict[str, object] = {
+            "date": day_start.date().isoformat(),
+            "unfinished_count": len(items),
+            "events": items,
+        }
         titles = "、".join(str(x["title"]) for x in items[:4])
         suffix = f" 等 {len(items)} 项" if len(items) > 4 else ""
         await notifier.dispatch(
             event_type="rollover",
             title=f"晚间结转提醒：今日尚有 {len(items)} 项未完成",
             body=f"未勾掉事项：{titles}{suffix}。可在 PWA 卡片一键顺延至明天或核销完成。",
-            payload=payload,
+            payload=user_payload,
+            target_user=owner,
         )
-    else:
-        await notifier.dispatch(
-            event_type="rollover",
-            title="晚间结转：今日日程已全部清空！",
-            body="今天没有遗留未完成事项，好好休息吧。",
-            payload=payload,
-        )
-    return payload
+        dispatched_users += 1
+
+    return {
+        "date": day_start.date().isoformat(),
+        "unfinished_count": len(rows),
+        "dispatched_users": dispatched_users,
+    }
 
 
 def start_scheduler() -> None:

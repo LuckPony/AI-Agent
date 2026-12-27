@@ -64,6 +64,7 @@ async def handle_search_reflections(
     category: str | None = None,
     days_back: int = 90,
     top_k: int = 3,
+    owner_username: str | None = None,
 ) -> dict[str, Any]:
     query_vec, embed_provider = await embed_text(query)
     ev_uuid = uuid.UUID(event_id) if event_id else None
@@ -77,6 +78,7 @@ async def handle_search_reflections(
             category=category,
             days_back=days_back,
             top_k=top_k,
+            owner_username=owner_username,
         )
 
     return {
@@ -113,6 +115,7 @@ async def search_reflections(
     category: str | None = None,
     days_back: int = 90,
     top_k: int = 3,
+    owner_username: str | None = None,
 ) -> dict[str, Any]:
     """按语义与元数据过滤，从 pgvector 复盘知识库中精准召回 Top-K 历史感悟与遗留问题。"""
     return await handle_search_reflections(
@@ -121,6 +124,7 @@ async def search_reflections(
         category=category,
         days_back=days_back,
         top_k=top_k,
+        owner_username=owner_username,
     )
 
 

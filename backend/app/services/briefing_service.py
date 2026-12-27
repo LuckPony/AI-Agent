@@ -76,10 +76,11 @@ async def generate_pre_meeting_briefing(
 
     mcp_calls: list[dict[str, Any]] = []
 
-    # 1. knowledge-mcp：拉取上次同类事件复盘与遗留问题
+    # 1. knowledge-mcp：拉取上次同类事件复盘与遗留问题（按租户隔离）
     reflections, knowledge_trace = await mcp_client.search_reflections(
         query=event.title,
         top_k=2,
+        owner_username=event.owner_username,
     )
     mcp_calls.append(knowledge_trace)
 
@@ -189,6 +190,7 @@ async def generate_pre_meeting_briefing(
             title=f"会前提醒：{event.title}（{time_str} 开始）",
             body=briefing_md[:240],
             payload=payload,
+            target_user=event.owner_username,
         )
 
     return payload

@@ -473,8 +473,13 @@ async def test_weekly_report_briefing_and_evidence_use_user_github(
             },
         )
 
-    async def fake_search_reflections(*, query: str, top_k: int = 2):
-        _ = (query, top_k)
+    async def fake_search_reflections(
+        *,
+        query: str,
+        top_k: int = 2,
+        owner_username: str | None = None,
+    ):
+        _ = (query, top_k, owner_username)
         return (
             [],
             {

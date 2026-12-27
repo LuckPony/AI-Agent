@@ -22,13 +22,21 @@ from app.services.calendar_service import assemble_weekly_plan, get_sunday_week_
 mcp = MCPServer("calendar-ledger-mcp")
 
 
-async def handle_get_weekly_plan(week_offset: int = 0) -> dict[str, Any]:
+async def handle_get_weekly_plan(
+    week_offset: int = 0,
+    owner_username: str | None = None,
+) -> dict[str, Any]:
     now = get_now()
     _, _, start_dt, end_dt = get_sunday_week_bounds(now, week_offset)
+    target_owner = owner_username or "admin"
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        scheduled = await repo.list_events_in_range(start_dt, end_dt)
-        unscheduled = await repo.list_unscheduled_active(limit=30)
+        scheduled = await repo.list_events_in_range(
+            start_dt, end_dt, owner_username=target_owner
+        )
+        unscheduled = await repo.list_unscheduled_active(
+            limit=30, owner_username=target_owner
+        )
     plan = assemble_weekly_plan(
         scheduled_events=[EventRead.model_validate(r) for r in scheduled],
         unscheduled_events=[EventRead.model_validate(r) for r in unscheduled],
@@ -82,9 +90,12 @@ async def handle_get_event_ledger(event_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def get_weekly_plan(week_offset: int = 0) -> dict[str, Any]:
+async def get_weekly_plan(
+    week_offset: int = 0,
+    owner_username: str | None = None,
+) -> dict[str, Any]:
     """获取指定周（周日~周六）完整周计划图谱及未排期灵活待办。"""
-    return await handle_get_weekly_plan(week_offset=week_offset)
+    return await handle_get_weekly_plan(week_offset=week_offset, owner_username=owner_username)
 
 
 @mcp.tool()
