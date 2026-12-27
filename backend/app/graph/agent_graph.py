@@ -45,6 +45,13 @@ from app.services.analytics_service import (
 )
 from app.services.calendar_service import get_sunday_week_bounds
 from app.services.communication_service import generate_communication_draft
+from app.services.device_agent_service import (
+    execute_device_action_plan,
+    format_device_action_reply,
+    is_device_file_or_control_intent,
+    plan_device_action,
+)
+from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.github_query_service import query_user_github_status_and_commits
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
@@ -171,8 +178,10 @@ def _is_knowledge_recall(text: str) -> bool:
 
 
 def _is_device_probe(text: str) -> bool:
-    """精确率优先的跨设备巡检/白名单启动意图判定：带未来排期词时绝不劫持科研日程建单。"""
+    """精确率优先的跨设备巡检/白名单启动/沙箱文件操作意图判定：带未来排期词时绝不劫持建单。"""
     normalized = _strip_query_text(text)
+    if is_device_file_or_control_intent(normalized):
+        return True
     return bool(_DEVICE_PROBE_PATTERNS.search(normalized)) and not bool(
         _DEVICE_PROBE_BLOCK_SIGNALS.search(normalized)
     )
@@ -740,85 +749,154 @@ async def workspace_query_node(state: AgentState) -> AgentState:
 
 
 async def device_probe_node(state: AgentState) -> AgentState:
-    """跨设备只读巡检与受限白名单启动分支（严格按租户绑定路由，禁用跨租户回退云端本机）。"""
+    """跨设备操控与巡检节点：优先经当前用户在线的 WSS 反向连接桌面端执行，写/改/删文件强制进人工审批。"""
     t0 = time.perf_counter()
     owner = state.get("owner_username") or "admin"
     user_text = (state.get("user_text") or "").strip()
     mcp_calls = list(state.get("mcp_calls") or [])
     probe_payload: dict[str, Any] = {}
+    action_plan: dict[str, Any] | None = None
+    action_result: dict[str, Any] | None = None
+    needs_approval = False
+    approval_payload: dict[str, Any] | None = None
     final_action = "device_probe"
 
-    dev_cfg = await resolve_user_device_config(owner)
-
-    if _LAUNCH_INTENT_RE.search(user_text):
-        lower = user_text.lower()
-        target_app = (
-            "sunlogin" if ("向日葵" in user_text or "sunlogin" in lower) else "unauthorized_shell"
-        )
-        if target_app != "sunlogin":
+    online_sessions = device_relay.list_online_for_owner(owner)
+    if online_sessions:
+        online_meta = [
+            {
+                "device_id": s.device_id,
+                "device_name": s.device_name,
+                "allowed_dirs": s.allowed_dirs,
+            }
+            for s in online_sessions
+        ]
+        plan = await plan_device_action(user_text, online_meta)
+        if plan.get("blocked"):
             probe_payload = {
                 "mode": "launch_blocked",
-                "app": target_app,
-                "launched": False,
-                "message": f"安全门禁拦截：禁止唤起未在白名单中的应用「{target_app}」。",
+                "message": str(plan.get("summary") or "安全门禁拦截了该操作。"),
             }
             final_action = "device_launch_blocked"
-        elif not dev_cfg.get("configured"):
-            probe_payload = {
-                "mode": "unconfigured",
-                "message": str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
+        elif plan.get("requires_approval"):
+            target_dev = device_relay.resolve_target_session(
+                owner_username=owner,
+                device_name_hint=plan.get("device_name"),
+            )
+            plan["device_id"] = target_dev.device_id if target_dev else online_sessions[0].device_id
+            plan["device_name"] = (
+                target_dev.device_name if target_dev else online_sessions[0].device_name
+            )
+            action_plan = plan
+            needs_approval = True
+            approval_payload = {
+                "approval_type": ApprovalType.DEVICE_ACTION.value,
+                "summary": (
+                    f"即将在电脑「{plan['device_name']}」上执行：{plan.get('summary', plan['tool'])}。"
+                    "请核对后点击确认执行，或点击取消。"
+                ),
+                "device_action": {
+                    "device_name": plan["device_name"],
+                    "tool": plan["tool"],
+                    "args": {
+                        k: (f"（共 {len(v)} 字内容）" if k == "content" and isinstance(v, str) else v)
+                        for k, v in (plan.get("args") or {}).items()
+                    },
+                },
             }
-            final_action = "device_unconfigured"
+            final_action = "device_action_pending_approval"
         else:
             try:
-                launch_res, launch_trace = await _launch_app_via_mcp(
-                    app=target_app,
-                    reason=user_text,
-                    owner_username=owner,
-                )
-                mcp_calls.append(launch_trace)
-                probe_payload = {"mode": "launch", **launch_res}
-                final_action = "device_launch"
-            except ValueError as exc:
+                res, trace = await execute_device_action_plan(owner_username=owner, plan=plan)
+                mcp_calls.append(trace)
+                action_result = res
+                if res.get("tool") == "get_system_status" and res.get("ok"):
+                    probe_payload = {"mode": "probe", **(res.get("data") or {})}
+                else:
+                    probe_payload = {
+                        "mode": "device_action",
+                        "message": format_device_action_reply(res),
+                    }
+                final_action = f"device_{res.get('tool', 'action')}"
+            except (DeviceOfflineError, TimeoutError) as exc:
+                probe_payload = {"mode": "probe_failed", "message": str(exc)}
+                final_action = "device_probe_failed"
+    else:
+        dev_cfg = await resolve_user_device_config(owner)
+        if _LAUNCH_INTENT_RE.search(user_text):
+            lower = user_text.lower()
+            target_app = (
+                "sunlogin"
+                if ("向日葵" in user_text or "sunlogin" in lower)
+                else "unauthorized_shell"
+            )
+            if target_app != "sunlogin":
                 probe_payload = {
                     "mode": "launch_blocked",
                     "app": target_app,
                     "launched": False,
-                    "message": str(exc),
+                    "message": f"安全门禁拦截：禁止唤起未在白名单中的应用「{target_app}」。",
                 }
                 final_action = "device_launch_blocked"
-    elif not dev_cfg.get("configured"):
-        probe_payload = {
-            "mode": "unconfigured",
-            "message": str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
-        }
-        final_action = "device_unconfigured"
-    else:
-        chosen_alias: str | None = None
-        for registered in settings.device_experiment_log_map:
-            if registered.lower() in user_text.lower():
-                chosen_alias = registered
-                break
-        if chosen_alias is None:
-            chosen_alias = str(dev_cfg.get("default_log_alias") or "").strip() or None
-
-        data, probe_calls = await _probe_device_via_mcp(
-            log_alias=chosen_alias,
-            owner_username=owner,
-        )
-        mcp_calls.extend(probe_calls)
-        if data.get("error") and not data.get("gpu_summary"):
-            target_label = str(dev_cfg.get("device_name") or dev_cfg.get("mcp_url"))
+            elif not dev_cfg.get("configured"):
+                probe_payload = {
+                    "mode": "unconfigured",
+                    "message": (
+                        "你还没有在线的电脑客户端。请在电脑上打开「AI 首席幕僚桌面端（chief-agent.exe）」，"
+                        "点一下网页确认绑定后即可随时操控电脑。"
+                    ),
+                }
+                final_action = "device_unconfigured"
+            else:
+                try:
+                    launch_res, launch_trace = await _launch_app_via_mcp(
+                        app=target_app,
+                        reason=user_text,
+                        owner_username=owner,
+                    )
+                    mcp_calls.append(launch_trace)
+                    probe_payload = {"mode": "launch", **launch_res}
+                    final_action = "device_launch"
+                except ValueError as exc:
+                    probe_payload = {
+                        "mode": "launch_blocked",
+                        "app": target_app,
+                        "launched": False,
+                        "message": str(exc),
+                    }
+                    final_action = "device_launch_blocked"
+        elif not dev_cfg.get("configured"):
             probe_payload = {
-                "mode": "probe_failed",
+                "mode": "unconfigured",
                 "message": (
-                    f"未能连上你的对端电脑（{target_label}），"
-                    "请确认专网（Tailscale / 反向隧道）与 make mcp-device 服务是否在线。"
+                    "你还没有在线的电脑客户端。请在电脑上打开「AI 首席幕僚桌面端（chief-agent.exe）」，"
+                    "完成一键绑定并授权文件夹后即可远程查状态、开向日葵或整理文件。"
                 ),
             }
-            final_action = "device_probe_failed"
+            final_action = "device_unconfigured"
         else:
-            probe_payload = {"mode": "probe", **data}
+            chosen_alias: str | None = None
+            for registered in settings.device_experiment_log_map:
+                if registered.lower() in user_text.lower():
+                    chosen_alias = registered
+                    break
+            if chosen_alias is None:
+                chosen_alias = str(dev_cfg.get("default_log_alias") or "").strip() or None
+
+            data, probe_calls = await _probe_device_via_mcp(
+                log_alias=chosen_alias,
+                owner_username=owner,
+            )
+            mcp_calls.extend(probe_calls)
+            if data.get("error") and not data.get("gpu_summary"):
+                target_label = str(dev_cfg.get("device_name") or dev_cfg.get("mcp_url"))
+                probe_payload = {
+                    "mode": "probe_failed",
+                    "message": f"未能连上你的对端电脑（{target_label}），请确认电脑客户端是否处于在线状态。",
+                }
+                final_action = "device_probe_failed"
+            else:
+                probe_payload = {"mode": "probe", **data}
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -828,6 +906,10 @@ async def device_probe_node(state: AgentState) -> AgentState:
 
     return {
         "device_probe_payload": probe_payload,
+        "device_action_plan": action_plan,
+        "device_action_result": action_result,
+        "needs_approval": needs_approval,
+        "approval_payload": approval_payload,
         "mcp_calls": mcp_calls,
         "is_valid": True,
         "final_action": final_action,
@@ -835,6 +917,64 @@ async def device_probe_node(state: AgentState) -> AgentState:
         "completion_tokens": 0,
         "total_tokens": 0,
         "context_watermark_ratio": 0.0,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+def route_after_device_probe(state: AgentState) -> str:
+    return "device_approval_node" if state.get("needs_approval") else "reply_node"
+
+
+async def device_approval_node(state: AgentState) -> AgentState:
+    """对端电脑高敏文件操作人工审批节点：暂停等待手机端确认，同意后经 WSS 下发执行。"""
+    t0 = time.perf_counter()
+    payload = state.get("approval_payload") or {"approval_type": "device_action"}
+    decision_raw = interrupt(payload)
+    decision_info = (
+        decision_raw if isinstance(decision_raw, dict) else {"decision": str(decision_raw)}
+    )
+    decision = str(decision_info.get("decision") or "reject")
+
+    owner = state.get("owner_username") or "admin"
+    plan = state.get("device_action_plan") or {}
+    mcp_calls = list(state.get("mcp_calls") or [])
+    probe_payload: dict[str, Any] = {}
+    action_result: dict[str, Any] | None = None
+    final_action = "approval_rejected"
+
+    if decision == "approve_device_action" and plan:
+        try:
+            res, trace = await execute_device_action_plan(owner_username=owner, plan=plan)
+            mcp_calls.append(trace)
+            action_result = res
+            probe_payload = {
+                "mode": "device_action",
+                "message": format_device_action_reply(res),
+            }
+            final_action = f"device_{res.get('tool', 'action')}"
+        except (DeviceOfflineError, TimeoutError) as exc:
+            probe_payload = {"mode": "probe_failed", "message": str(exc)}
+            final_action = "device_probe_failed"
+    else:
+        probe_payload = {
+            "mode": "device_action",
+            "message": "好的，已取消这次电脑操作，你电脑上的文件保持原样。",
+        }
+        final_action = "approval_rejected"
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["device_approval_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("device_approval_node")
+
+    return {
+        "approval_decision": decision_info,
+        "device_probe_payload": probe_payload,
+        "device_action_result": action_result,
+        "mcp_calls": mcp_calls,
+        "final_action": final_action,
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
@@ -1591,15 +1731,17 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
-        if mode in {"unconfigured", "probe_failed", "launch", "launch_blocked"}:
+        if mode in {"unconfigured", "probe_failed", "launch", "launch_blocked", "device_action"}:
             reply = str(probe.get("message") or "已完成操作检查。")
+        elif state.get("device_action_result"):
+            reply = format_device_action_reply(state["device_action_result"] or {})
         else:
             gpu = probe.get("gpu_summary") or "暂未读取到显卡状态"
             procs = probe.get("active_processes") or []
             reply = (
-                f"已为你查看实验电脑最新状态：\n"
+                f"已为你查看对端电脑最新状态：\n"
                 f"- 显卡状态：{gpu}\n"
-                f"- 运行中的实验进程：{len(procs)} 个"
+                f"- 运行中的进程：{len(procs)} 个"
             )
             if probe.get("has_error"):
                 reply += f"\n- ⚠️ 实验日志发现异常提醒：{probe.get('error_summary', '')}"
@@ -1745,6 +1887,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("workspace_query_node", workspace_query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
     builder.add_node("device_probe_node", device_probe_node)
+    builder.add_node("device_approval_node", device_approval_node)
     builder.add_node("analytics_node", analytics_node)
     builder.add_node("parse_node", parse_node)
     builder.add_node("validate_node", validate_node)
@@ -1775,7 +1918,12 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_edge("query_node", "reply_node")
     builder.add_edge("workspace_query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
-    builder.add_edge("device_probe_node", "reply_node")
+    builder.add_conditional_edges(
+      "device_probe_node",
+      route_after_device_probe,
+      {"device_approval_node": "device_approval_node", "reply_node": "reply_node"},
+        )
+    builder.add_edge("device_approval_node", "reply_node")
     builder.add_edge("analytics_node", "reply_node")
     builder.add_edge("parse_node", "validate_node")
     builder.add_conditional_edges(
