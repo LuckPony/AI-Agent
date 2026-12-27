@@ -298,7 +298,59 @@ export interface DayCapacitySummary {
   load_ratio: number;
   status: "healthy" | "warning" | "overloaded" | string;
   event_count: number;
+  completed_count?: number;
+  high_priority_count?: number;
+  stress_score?: number;
+  mood_score?: number;
+  mood_label?: string;
   overload_proposal: CapacityTradeoffProposal | null;
+}
+
+export interface TimeSlotDistribution {
+  key: string;
+  label: string;
+  count: number;
+  minutes: number;
+  ratio: number;
+}
+
+export interface RadarDimensionItem {
+  label: string;
+  score: number;
+  hint: string;
+}
+
+export interface CategoryBreakdownItem {
+  key: string;
+  label: string;
+  count: number;
+  minutes: number;
+  color: string;
+}
+
+export interface SmartInsightItem {
+  tone: "positive" | "info" | "warning" | string;
+  title: string;
+  detail: string;
+}
+
+export interface SmartWellbeingSummary {
+  wellness_score: number;
+  overall_stress_score: number;
+  stress_level: string;
+  overall_mood_score: number;
+  mood_weather: string;
+  mood_emoji: string;
+  completion_rate: number;
+  completed_count: number;
+  total_week_events: number;
+  blocked_count: number;
+  peak_time_slot: string;
+  headline_summary: string;
+  time_slots: TimeSlotDistribution[];
+  radar: RadarDimensionItem[];
+  category_breakdown: CategoryBreakdownItem[];
+  smart_insights: SmartInsightItem[];
 }
 
 export interface DurationCalibrationItem {
@@ -330,6 +382,7 @@ export interface WeeklyAnalyticsResponse {
   overloaded_days_count: number;
   days: DayCapacitySummary[];
   duration_calibration: DurationCalibrationReport;
+  wellbeing?: SmartWellbeingSummary | null;
 }
 
 export interface WeeklyReportResponse {

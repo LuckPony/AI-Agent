@@ -821,6 +821,8 @@ export function UserAppShell() {
 
           {activeTab === "analytics" && (
             <UserAnalyticsTab
+              username={username}
+              events={events}
               analytics={analytics}
               report={weeklyReport}
               weekOffset={analyticsWeekOffset}
