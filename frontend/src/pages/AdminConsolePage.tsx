@@ -22,6 +22,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Users,
   Volume2,
   Wifi,
   WifiOff,
@@ -50,6 +51,8 @@ import {
   undoEventVersion,
   uploadVoiceNote,
 } from "../api/chat";
+import { AdminLoginView } from "../components/AdminLoginView";
+import { AdminUsersDrawer } from "../components/AdminUsersDrawer";
 import { AnalyticsReportCard } from "../components/AnalyticsReportCard";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { BriefingCard } from "../components/BriefingCard";
@@ -57,7 +60,6 @@ import { DebugDrawer } from "../components/DebugDrawer";
 import { DeviceProbeCard } from "../components/DeviceProbeCard";
 import { DraftCopyBox } from "../components/DraftCopyBox";
 import { KnowledgeRecallCard } from "../components/KnowledgeRecallCard";
-import { LoginView } from "../components/LoginView";
 import { ReflectionModal } from "../components/ReflectionModal";
 import { RolloverCard } from "../components/RolloverCard";
 import { WeeklyPlanCard } from "../components/WeeklyPlanCard";
@@ -114,7 +116,8 @@ function formatDateTime(iso: string | null): string {
 export function AdminConsolePage() {
   const queryClient = useQueryClient();
 
-  const token = useAppStore((s) => s.token);
+  const token = useAppStore((s) => s.adminToken);
+  const adminUsername = useAppStore((s) => s.adminUsername);
   const messages = useAppStore((s) => s.messages);
   const showEventsDrawer = useAppStore((s) => s.showEventsDrawer);
   const showDebugDrawer = useAppStore((s) => s.showDebugDrawer);
@@ -124,7 +127,8 @@ export function AdminConsolePage() {
   const setShowEventsDrawer = useAppStore((s) => s.setShowEventsDrawer);
   const setShowDebugDrawer = useAppStore((s) => s.setShowDebugDrawer);
   const setNotifConnected = useAppStore((s) => s.setNotifConnected);
-  const clearAuth = useAppStore((s) => s.clearAuth);
+  const clearAdminAuth = useAppStore((s) => s.clearAdminAuth);
+  const [showUsersDrawer, setShowUsersDrawer] = useState(false);
 
   const [inputText, setInputText] = useState("");
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
@@ -159,7 +163,7 @@ export function AdminConsolePage() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const { data: events = [], refetch: refetchEvents } = useQuery({
-    queryKey: ["events"],
+    queryKey: ["admin-events", adminUsername],
     queryFn: fetchEvents,
     enabled: Boolean(token),
   });
@@ -169,7 +173,7 @@ export function AdminConsolePage() {
     isFetching: tracesLoading,
     refetch: refetchTraces,
   } = useQuery({
-    queryKey: ["traces"],
+    queryKey: ["admin-traces", adminUsername],
     queryFn: fetchTraces,
     enabled: Boolean(token) && showDebugDrawer,
   });
@@ -198,7 +202,7 @@ export function AdminConsolePage() {
         },
         onEventCreated: (event) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, eventCreated: event }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-events"] });
         },
         onWeeklyPlan: (plan) => {
           updateMessage(assistantMsgId, (m) => ({ ...m, weeklyPlan: plan }));
@@ -235,7 +239,7 @@ export function AdminConsolePage() {
             isStreaming: false,
             metrics,
           }));
-          queryClient.invalidateQueries({ queryKey: ["traces"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-traces"] });
         },
         onError: (errMsg) => {
           updateMessage(assistantMsgId, (m) => ({
@@ -337,13 +341,13 @@ export function AdminConsolePage() {
           deviceProbe: attachedProbe ?? null,
         });
       }
-      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     });
     return () => controller.abort();
   }, [token, setNotifConnected, addMessage, queryClient]);
 
   if (!token) {
-    return <LoginView />;
+    return <AdminLoginView />;
   }
 
   const handleSelectImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -502,7 +506,7 @@ export function AdminConsolePage() {
         analyticsCard: refreshed,
         communicationDraft: result.communication_draft ?? m.communicationDraft,
       }));
-      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
       alert(err instanceof Error ? err.message : "执行方案 A 失败");
     } finally {
@@ -549,7 +553,7 @@ export function AdminConsolePage() {
     if (input === null) return;
     try {
       await bindEventProbeAlias(ev.id, input.trim() || null);
-      await queryClient.invalidateQueries({ queryKey: ["events"] });
+      await queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
       alert(err instanceof Error ? err.message : "绑定失败");
     }
@@ -598,7 +602,7 @@ export function AdminConsolePage() {
       await applyRolloverAction(eventId, "complete");
       const refreshed = await fetchWeeklyPlan(weekOffset);
       updateMessage(msgId, (m) => ({ ...m, weeklyPlan: refreshed }));
-      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
       alert(err instanceof Error ? err.message : "核销完成失败");
     }
@@ -654,7 +658,7 @@ export function AdminConsolePage() {
       await createEventReflection(reflectTarget.id, payload);
       const title = reflectTarget.title;
       setReflectTarget(null);
-      await queryClient.invalidateQueries({ queryKey: ["events"] });
+      await queryClient.invalidateQueries({ queryKey: ["admin-events"] });
       addMessage({
         id: crypto.randomUUID(),
         role: "assistant",
@@ -704,7 +708,7 @@ export function AdminConsolePage() {
           },
         };
       });
-      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
       alert(err instanceof Error ? err.message : "结转操作失败");
     } finally {
@@ -728,7 +732,7 @@ export function AdminConsolePage() {
     setLedgerBusy(true);
     try {
       await undoEventVersion(eventId);
-      await queryClient.invalidateQueries({ queryKey: ["events"] });
+      await queryClient.invalidateQueries({ queryKey: ["admin-events"] });
       const history = await fetchEventLedger(eventId);
       setActiveLedger(history);
     } catch (err) {
@@ -765,7 +769,7 @@ export function AdminConsolePage() {
         },
         onEventCreated: (event) => {
           updateMessage(followUpId, (m) => ({ ...m, eventCreated: event }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-events"] });
         },
         onCommunicationDraft: (draft) => {
           updateMessage(followUpId, (m) => ({ ...m, communicationDraft: draft }));
@@ -783,8 +787,8 @@ export function AdminConsolePage() {
             isStreaming: false,
             metrics,
           }));
-          queryClient.invalidateQueries({ queryKey: ["events"] });
-          queryClient.invalidateQueries({ queryKey: ["traces"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-events"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-traces"] });
         },
         onError: (errMsg) => {
           updateMessage(followUpId, (m) => ({
@@ -924,9 +928,20 @@ export function AdminConsolePage() {
           </button>
           <button
             type="button"
-            onClick={clearAuth}
+            onClick={() => setShowUsersDrawer(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 shadow-sm transition hover:bg-indigo-100"
+          >
+            <Users className="h-3.5 w-3.5" />
+            人员管理
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              queryClient.clear();
+              clearAdminAuth();
+            }}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
-            title="退出登录"
+            title="退出管理员后台"
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
@@ -1441,6 +1456,11 @@ export function AdminConsolePage() {
         isLoading={tracesLoading}
         onRefresh={() => refetchTraces()}
         onClose={() => setShowDebugDrawer(false)}
+      />
+
+      <AdminUsersDrawer
+        open={showUsersDrawer}
+        onClose={() => setShowUsersDrawer(false)}
       />
     </div>
   );

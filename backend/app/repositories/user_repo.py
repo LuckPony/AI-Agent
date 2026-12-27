@@ -5,12 +5,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.core.security import hash_password
+from app.models.event import Event
 from app.models.user import DesktopPairingSession, User, UserIntegration
 
 
@@ -90,6 +91,43 @@ class UserRepository:
             user.nightly_rollover_hour = nightly_rollover_hour
         if nightly_rollover_minute is not None:
             user.nightly_rollover_minute = nightly_rollover_minute
+        await self._session.commit()
+        await self._session.refresh(user)
+        return user
+
+    async def list_all_users_with_stats(self) -> list[dict[str, Any]]:
+        users_stmt = select(User).order_by(User.created_at.desc())
+        users = list((await self._session.execute(users_stmt)).scalars().all())
+
+        ev_stmt = (
+            select(Event.owner_username, func.count(Event.id))
+            .group_by(Event.owner_username)
+        )
+        ev_counts = {str(owner): int(cnt) for owner, cnt in (await self._session.execute(ev_stmt)).all()}
+
+        int_stmt = (
+            select(UserIntegration.user_id, func.count(UserIntegration.id))
+            .group_by(UserIntegration.user_id)
+        )
+        int_counts = {
+            uid: int(cnt) for uid, cnt in (await self._session.execute(int_stmt)).all()
+        }
+
+        return [
+            {
+                "id": str(u.id),
+                "username": u.username,
+                "display_name": u.display_name or u.username,
+                "role": u.role,
+                "event_count": ev_counts.get(u.username, 0),
+                "integration_count": int_counts.get(u.id, 0),
+                "created_at": u.created_at,
+            }
+            for u in users
+        ]
+
+    async def reset_password(self, user: User, new_password_hash: str) -> User:
+        user.password_hash = new_password_hash
         await self._session.commit()
         await self._session.refresh(user)
         return user

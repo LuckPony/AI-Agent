@@ -1,6 +1,8 @@
-import { apiFetch } from "./client";
+import { adminApiFetch, apiFetch } from "./client";
 import { apiUrl } from "./config";
 import type {
+  AdminResetPasswordResponse,
+  AdminUserRecord,
   AgentTraceRecord,
   ApplyPlanAResponse,
   ApprovalDecision,
@@ -149,6 +151,27 @@ export async function exchangePairingCode(code: string): Promise<TokenResponse> 
 
   if (!res.ok) {
     throw new Error(await readFriendlyError(res, "配对链接无效或已过期"));
+  }
+  return res.json();
+}
+
+export async function fetchAdminUsers(): Promise<AdminUserRecord[]> {
+  const res = await adminApiFetch("/api/admin/users");
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "加载用户列表失败"));
+  }
+  const data = (await res.json()) as { users?: AdminUserRecord[] };
+  return data.users ?? [];
+}
+
+export async function resetAdminUserPassword(
+  userId: string
+): Promise<AdminResetPasswordResponse> {
+  const res = await adminApiFetch(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "重置密码失败"));
   }
   return res.json();
 }

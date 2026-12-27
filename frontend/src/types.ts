@@ -13,6 +13,24 @@ export interface TokenResponse {
   display_name?: string;
 }
 
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  display_name: string;
+  role: string;
+  event_count: number;
+  integration_count: number;
+  created_at: string;
+}
+
+export interface AdminResetPasswordResponse {
+  user_id: string;
+  username: string;
+  display_name: string;
+  default_password: string;
+  message: string;
+}
+
 export interface UserIntegrationItem {
   provider: "github" | "notion" | "device_probe" | "feishu" | string;
   configured: boolean;
