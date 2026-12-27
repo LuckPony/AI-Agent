@@ -6,21 +6,28 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
+from sqlalchemy import select
 
 from app.core.calendar_anchor import get_local_tz, get_now
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.models.event import Event
+from app.models.knowledge import EventReflection
 from app.repositories.event_repo import EventRepository
 from app.repositories.user_repo import UserRepository
 from app.repositories.workspace_repo import WorkspaceLinkRepository
 from app.schemas.analytics import (
     CapacityDeferCandidate,
     CapacityTradeoffProposal,
+    CategoryBreakdownItem,
     DayCapacitySummary,
     DurationCalibrationItem,
     DurationCalibrationReport,
+    RadarDimension,
+    SmartInsightItem,
+    SmartWellbeingSummary,
+    TimeSlotDistribution,
     WeeklyAnalyticsResponse,
     WeeklyReportResponse,
 )
@@ -33,6 +40,66 @@ logger = get_logger(__name__)
 WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 AUTHORITY_RANK = {"low": 0, "medium": 1, "high": 2}
 ACTIVE_STATUSES = {"pending", "in_progress", "blocked"}
+
+_POSITIVE_MOOD_WORDS = (
+    "顺利",
+    "搞定",
+    "完成",
+    "开心",
+    "突破",
+    "收获",
+    "满意",
+    "轻松",
+    "清晰",
+    "高效",
+    "棒",
+    "成功",
+    "通过",
+)
+_STRESS_MOOD_WORDS = (
+    "累",
+    "疲惫",
+    "焦虑",
+    "压力",
+    "卡壳",
+    "阻塞",
+    "延期",
+    "加班",
+    "崩溃",
+    "报错",
+    "失败",
+    "难",
+    "烦",
+    "oom",
+    "bug",
+    "超时",
+)
+
+
+def _clamp_score(val: float, low: int = 0, high: int = 100) -> int:
+    return max(low, min(high, int(round(val))))
+
+
+def _text_mood_delta(texts: list[str]) -> int:
+    """基于复盘感悟与备注文本的轻量情感倾向微调（-18 ~ +15）。"""
+    if not texts:
+        return 0
+    combined = " ".join(texts).lower()
+    pos = sum(1 for kw in _POSITIVE_MOOD_WORDS if kw in combined)
+    neg = sum(1 for kw in _STRESS_MOOD_WORDS if kw in combined)
+    return max(-18, min(15, pos * 5 - neg * 6))
+
+
+def _mood_label_from_scores(mood_score: int, stress_score: int, event_count: int) -> str:
+    if event_count == 0:
+        return "轻松惬意"
+    if stress_score >= 78:
+        return "压力较大"
+    if mood_score >= 82:
+        return "干劲满满"
+    if mood_score >= 66:
+        return "节奏平稳"
+    return "略感疲惫"
 
 WEEKLY_REPORT_SYSTEM_PROMPT = """你是用户的个人 AI 首席幕僚。
 请基于下方已经确定性统计好的真实周报数据，润色生成一份结构清晰、可直接发给导师或组长的 Markdown 周报草稿。
@@ -363,18 +430,60 @@ async def build_weekly_analytics(
         )
         all_rows = await repo.list_events(limit=200, owner_username=owner_username)
 
+        # 按租户严格隔离查询本周日程关联的复盘感悟（用于真实情绪与节奏分析）
+        week_event_ids = [ev.id for ev in week_rows]
+        reflections_by_event: dict[str, list[EventReflection]] = {}
+        if week_event_ids and hasattr(session, "scalars"):
+            refl_stmt = (
+                select(EventReflection)
+                .join(Event, EventReflection.event_id == Event.id)
+                .where(
+                    Event.owner_username == owner_username,
+                    EventReflection.event_id.in_(week_event_ids),
+                )
+            )
+            for ref in (await session.scalars(refl_stmt)).all():
+                reflections_by_event.setdefault(str(ref.event_id), []).append(ref)
+
     week_dicts = [_serialize_event_for_capacity(ev) for ev in week_rows]
     days: list[DayCapacitySummary] = []
     overloaded_count = 0
 
     for i in range(7):
         cur_date = week_start + timedelta(days=i)
+        day_all_rows = [
+            ev
+            for ev in week_rows
+            if ev.status != "cancelled"
+            and ev.start_time is not None
+            and (
+                ev.start_time.astimezone(tz)
+                if ev.start_time.tzinfo
+                else ev.start_time.replace(tzinfo=tz)
+            ).date()
+            == cur_date
+        ]
         day_active = [
             ev
             for ev in week_dicts
             if _event_local_date(ev) == cur_date
             and str(ev.get("status") or "pending") in ACTIVE_STATUSES
         ]
+        day_done = [ev for ev in day_all_rows if ev.status == "done"]
+        day_blocked = [ev for ev in day_all_rows if ev.status == "blocked"]
+        day_high = [ev for ev in day_all_rows if ev.authority_level == "high" or ev.is_hard_ddl]
+        late_night = [
+            ev
+            for ev in day_all_rows
+            if ev.start_time is not None
+            and (
+                ev.start_time.astimezone(tz)
+                if ev.start_time.tzinfo
+                else ev.start_time.replace(tzinfo=tz)
+            ).hour
+            >= 21
+        ]
+
         scheduled_mins = sum(int(ev.get("estimated_minutes") or 60) for ev in day_active)
         ratio = round(scheduled_mins / daily_cap, 2)
         proposal: CapacityTradeoffProposal | None = None
@@ -395,6 +504,48 @@ async def build_weekly_analytics(
         else:
             status = "healthy"
 
+        # 每日压力指数（0~100）：由当日排期负荷、重要/硬DDL数量、阻塞数、深夜任务共同决定
+        day_total_mins = sum(int(ev.estimated_minutes or 60) for ev in day_all_rows)
+        day_total_ratio = day_total_mins / max(1, daily_cap)
+        raw_stress = (
+            min(72.0, day_total_ratio * 62.0)
+            + len(day_high) * 9.0
+            + len(day_blocked) * 14.0
+            + len(late_night) * 7.0
+        )
+        if not day_all_rows:
+            stress_score = 12
+        else:
+            stress_score = _clamp_score(raw_stress, 15, 98)
+
+        # 每日情绪/状态值（0~100）：由完成成就感 + 压力余量 + 复盘/备注情感倾向合成
+        day_texts: list[str] = []
+        open_issue_cnt = 0
+        for ev in day_all_rows:
+            ev_notes = getattr(ev, "notes", None)
+            if ev_notes:
+                day_texts.append(str(ev_notes))
+            for ref in reflections_by_event.get(str(ev.id), []):
+                if ref.summary:
+                    day_texts.append(ref.summary)
+                open_issue_cnt += len(ref.open_issues or [])
+
+        if not day_all_rows:
+            mood_score = 84
+        else:
+            done_ratio = len(day_done) / max(1, len(day_all_rows))
+            raw_mood = (
+                74.0
+                + done_ratio * 18.0
+                - max(0.0, stress_score - 55.0) * 0.55
+                - len(day_blocked) * 10.0
+                - min(10.0, open_issue_cnt * 2.5)
+                + _text_mood_delta(day_texts)
+            )
+            mood_score = _clamp_score(raw_mood, 25, 98)
+
+        mood_label = _mood_label_from_scores(mood_score, stress_score, len(day_all_rows))
+
         days.append(
             DayCapacitySummary(
                 date=cur_date.isoformat(),
@@ -405,11 +556,22 @@ async def build_weekly_analytics(
                 load_ratio=ratio,
                 status=status,
                 event_count=len(day_active),
+                completed_count=len(day_done),
+                high_priority_count=len(day_high),
+                stress_score=stress_score,
+                mood_score=mood_score,
+                mood_label=mood_label,
                 overload_proposal=proposal,
             )
         )
 
     calibration = compute_duration_calibration(all_rows)
+    wellbeing = _build_smart_wellbeing(
+        week_rows=week_rows,
+        days=days,
+        calibration=calibration,
+        overloaded_count=overloaded_count,
+    )
     return WeeklyAnalyticsResponse(
         week_offset=week_offset,
         week_start=week_start.isoformat(),
@@ -418,6 +580,277 @@ async def build_weekly_analytics(
         overloaded_days_count=overloaded_count,
         days=days,
         duration_calibration=calibration,
+        wellbeing=wellbeing,
+    )
+
+
+def _build_smart_wellbeing(
+    *,
+    week_rows: list[Event],
+    days: list[DayCapacitySummary],
+    calibration: DurationCalibrationReport,
+    overloaded_count: int,
+) -> SmartWellbeingSummary:
+    """把日程负荷、完成进度、时段分布、估时手感与复盘情感合成通俗易懂的智能状态报告。"""
+    tz = get_local_tz()
+    valid_events = [ev for ev in week_rows if ev.status != "cancelled"]
+    total_events = len(valid_events)
+    completed_events = [ev for ev in valid_events if ev.status == "done"]
+    blocked_events = [ev for ev in valid_events if ev.status == "blocked"]
+    completion_rate = round(len(completed_events) / total_events, 2) if total_events > 0 else 0.0
+
+    active_days = [d for d in days if (d.event_count + d.completed_count) > 0]
+    if active_days:
+        avg_stress = sum(d.stress_score for d in active_days) / len(active_days)
+        peak_stress = max(d.stress_score for d in active_days)
+        overall_stress = _clamp_score(avg_stress * 0.65 + peak_stress * 0.35, 10, 98)
+        overall_mood = _clamp_score(
+            sum(d.mood_score for d in active_days) / len(active_days), 30, 98
+        )
+    else:
+        overall_stress = 16
+        overall_mood = 86
+
+    if overall_stress >= 78:
+        stress_level = "高压"
+    elif overall_stress >= 58:
+        stress_level = "偏忙"
+    elif overall_stress >= 32:
+        stress_level = "适中"
+    else:
+        stress_level = "轻松"
+
+    if overall_mood >= 82 and overall_stress < 68:
+        mood_weather, mood_emoji = "心情晴朗", "☀️"
+    elif overall_mood >= 68 and overall_stress < 78:
+        mood_weather, mood_emoji = "节奏平稳", "🌤️"
+    elif overall_stress >= 78 or overall_mood < 52:
+        mood_weather, mood_emoji = "记得歇一歇", "🌧️"
+    else:
+        mood_weather, mood_emoji = "略微紧绷", "⛅"
+
+    # 1. 时段精力分布（清晨 / 上午 / 下午 / 晚上）
+    slot_defs = [
+        ("early", "清晨 6-9点"),
+        ("morning", "上午 9-12点"),
+        ("afternoon", "下午 12-18点"),
+        ("evening", "晚上 18-24点"),
+    ]
+    slot_counts = {k: 0 for k, _ in slot_defs}
+    slot_mins = {k: 0 for k, _ in slot_defs}
+    for ev in valid_events:
+        if ev.start_time is None:
+            continue
+        local_dt = (
+            ev.start_time.astimezone(tz)
+            if ev.start_time.tzinfo
+            else ev.start_time.replace(tzinfo=tz)
+        )
+        hr = local_dt.hour
+        key = (
+            "early"
+            if hr < 9
+            else "morning"
+            if hr < 12
+            else "afternoon"
+            if hr < 18
+            else "evening"
+        )
+        slot_counts[key] += 1
+        slot_mins[key] += int(ev.estimated_minutes or 60)
+
+    total_slot_mins = max(1, sum(slot_mins.values()))
+    time_slots = [
+        TimeSlotDistribution(
+            key=k,
+            label=lbl,
+            count=slot_counts[k],
+            minutes=slot_mins[k],
+            ratio=round(slot_mins[k] / total_slot_mins, 2) if sum(slot_mins.values()) > 0 else 0.0,
+        )
+        for k, lbl in slot_defs
+    ]
+    top_slot = max(time_slots, key=lambda s: (s.minutes, s.count))
+    peak_time_slot = (
+        top_slot.label.split(" ")[0] if top_slot.count > 0 else "自由安排"
+    )
+
+    # 2. 任务构成（重要攻坚 / 日常推进 / 轻松杂事）
+    cat_specs = [
+        ("high", "重要攻坚", "#F43F5E"),
+        ("medium", "日常推进", "#3B82F6"),
+        ("low", "轻松杂事", "#10B981"),
+    ]
+    category_breakdown: list[CategoryBreakdownItem] = []
+    for key, label, color in cat_specs:
+        matched = [ev for ev in valid_events if (ev.authority_level or "medium") == key]
+        category_breakdown.append(
+            CategoryBreakdownItem(
+                key=key,
+                label=label,
+                count=len(matched),
+                minutes=sum(int(ev.estimated_minutes or 60) for ev in matched),
+                color=color,
+            )
+        )
+
+    # 3. 五维状态雷达（完成度 / 轻松度 / 准时感 / 专注度 / 好心情）
+    completion_dim = _clamp_score(completion_rate * 100 if total_events > 0 else 78, 20, 100)
+    ease_dim = _clamp_score(105 - overall_stress, 20, 100)
+    punctual_dim = (
+        _clamp_score(100 - abs(calibration.avg_bias_ratio) * 110, 35, 98)
+        if calibration.sample_count > 0
+        else 80
+    )
+    high_ratio = (
+        category_breakdown[0].count / total_events if total_events > 0 else 0.3
+    )
+    focus_dim = _clamp_score(68 + min(26, high_ratio * 45) - len(blocked_events) * 10, 30, 98)
+    mood_dim = overall_mood
+
+    radar = [
+        RadarDimension(
+            label="完成度",
+            score=completion_dim,
+            hint=f"本周已完成 {len(completed_events)}/{total_events} 项"
+            if total_events > 0
+            else "本周还没排满，随时可开新任务",
+        ),
+        RadarDimension(
+            label="轻松度",
+            score=ease_dim,
+            hint=f"当前压力{stress_level}（{overall_stress}分）",
+        ),
+        RadarDimension(
+            label="时间手感",
+            score=punctual_dim,
+            hint="估时挺准的"
+            if abs(calibration.avg_bias_ratio) <= 0.15
+            else "留一点缓冲时间会更从容",
+        ),
+        RadarDimension(
+            label="专注度",
+            score=focus_dim,
+            hint=f"高光时段在{peak_time_slot}",
+        ),
+        RadarDimension(
+            label="好心情",
+            score=mood_dim,
+            hint=mood_weather,
+        ),
+    ]
+
+    wellness_score = _clamp_score(
+        completion_dim * 0.22
+        + ease_dim * 0.25
+        + punctual_dim * 0.15
+        + focus_dim * 0.15
+        + mood_dim * 0.23,
+        35,
+        99,
+    )
+
+    # 4. 通俗亲民的一句话总结 + 3~4 条贴心生活化洞察
+    busiest_day = max(days, key=lambda d: d.stress_score) if days else None
+    if total_events == 0:
+        headline = "这周暂时空空的，趁着轻松可以慢慢规划几件真正想做的事。"
+    elif overloaded_count > 0 and busiest_day:
+        headline = (
+            f"这周{busiest_day.weekday_label}稍微有点赶，把不急的小事往后挪一挪会舒服很多。"
+        )
+    elif completion_rate >= 0.7:
+        headline = f"这周推进得真漂亮！已完成 {len(completed_events)} 件事，整体节奏很稳。"
+    else:
+        headline = f"整体压力{stress_level}、{mood_weather}，把重点事放在{peak_time_slot}做最高效。"
+
+    insights: list[SmartInsightItem] = []
+    if overloaded_count > 0 and busiest_day:
+        insights.append(
+            SmartInsightItem(
+                tone="warning",
+                title=f"{busiest_day.weekday_label}压力峰值提醒",
+                detail=f"{busiest_day.weekday_label}排期压力达到 {busiest_day.stress_score} 分，建议把不太紧急的事顺延到空闲那天，给自己留点喘息空间。",
+            )
+        )
+    else:
+        insights.append(
+            SmartInsightItem(
+                tone="positive",
+                title="节奏松紧刚刚好",
+                detail=f"这周没有爆满的日子，综合压力 {overall_stress} 分（{stress_level}），保持这个步调很棒。",
+            )
+        )
+
+    if top_slot.count > 0:
+        insights.append(
+            SmartInsightItem(
+                tone="info",
+                title=f"{peak_time_slot}是你的黄金专注时段",
+                detail=f"本周约 {round(top_slot.ratio * 100)}% 的安排集中在{peak_time_slot}，需要深度动脑的硬骨头优先放在这个时间段。",
+            )
+        )
+
+    if calibration.sample_count > 0:
+        diff_pct = round(abs(calibration.avg_bias_ratio) * 100)
+        if calibration.avg_bias_ratio > 0.15:
+            insights.append(
+                SmartInsightItem(
+                    tone="info",
+                    title="给时间多留一点弹性",
+                    detail=f"平时实际完成会比预想多花大约 {diff_pct}% 的时间，以后排日程多留 15~20 分钟缓冲就不容易赶场啦。",
+                )
+            )
+        elif calibration.avg_bias_ratio < -0.15:
+            insights.append(
+                SmartInsightItem(
+                    tone="positive",
+                    title="执行力比你想象的更强",
+                    detail=f"你实际做完比预估快了约 {diff_pct}%，可以更放心地把腾出的时间用来休息或冲刺重点目标。",
+                )
+            )
+        else:
+            insights.append(
+                SmartInsightItem(
+                    tone="positive",
+                    title="时间预估手感很准",
+                    detail="你对每件事需要多久拿捏得很到位，计划和实际基本吻合。",
+                )
+            )
+    else:
+        insights.append(
+            SmartInsightItem(
+                tone="info",
+                title="记录一次实际用时解锁时间手感",
+                detail="每完成一件事随手点一下「复盘」记下实际花了多久，我就能越来越懂你的真实节奏。",
+            )
+        )
+
+    if blocked_events:
+        insights.append(
+            SmartInsightItem(
+                tone="warning",
+                title=f"有 {len(blocked_events)} 件事目前卡住了",
+                detail=f"比如「{blocked_events[0].title}」，趁早拆小一步或者找人对齐，解开后心情会瞬间轻松不少。",
+            )
+        )
+
+    return SmartWellbeingSummary(
+        wellness_score=wellness_score,
+        overall_stress_score=overall_stress,
+        stress_level=stress_level,
+        overall_mood_score=overall_mood,
+        mood_weather=mood_weather,
+        mood_emoji=mood_emoji,
+        completion_rate=completion_rate,
+        completed_count=len(completed_events),
+        total_week_events=total_events,
+        blocked_count=len(blocked_events),
+        peak_time_slot=peak_time_slot,
+        headline_summary=headline,
+        time_slots=time_slots,
+        radar=radar,
+        category_breakdown=category_breakdown,
+        smart_insights=insights[:4],
     )
 
 
