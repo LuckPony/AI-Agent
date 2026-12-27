@@ -12,6 +12,7 @@ class EventAction(StrEnum):
     CREATE = "create"
     UPDATE = "update"
     CANCEL = "cancel"
+    QUERY = "query"
     IGNORE = "ignore"
 
 
@@ -42,16 +43,18 @@ class ParsedIntentPayload(BaseModel):
     is_hard_ddl: bool = False
     estimated_minutes: int = Field(default=60, ge=5, le=720)
     depends_on_titles: list[str] = Field(default_factory=list)
+    query_scope: str | None = Field(default=None, max_length=32)
+    reply_hint: str | None = Field(default=None, max_length=400)
     reason: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="before")
     @classmethod
     def _normalize_ignore_defaults(cls, data: object) -> object:
-        """容错处理：action=ignore 时模型常将 estimated_minutes/authority_level/is_hard_ddl 置 null 或 0，直接回退默认值避免无谓自纠。"""
+        """容错处理：action=ignore/query 时模型常将非必填字段置 null 或 0，回退默认值避免无谓自纠。"""
         if not isinstance(data, dict):
             return data
         copied = dict(data)
-        if copied.get("action") == "ignore":
+        if copied.get("action") in {"ignore", "query"}:
             est = copied.get("estimated_minutes")
             if est is None or (isinstance(est, int) and est < 5):
                 copied["estimated_minutes"] = 60
@@ -63,7 +66,7 @@ class ParsedIntentPayload(BaseModel):
                 copied["depends_on_titles"] = []
         return copied
 
-    @field_validator("title", "location", "notes", "reason", mode="before")
+    @field_validator("title", "location", "notes", "query_scope", "reply_hint", "reason", mode="before")
     @classmethod
     def _strip_empty_strings(cls, value: object) -> object:
         if isinstance(value, str):
@@ -82,7 +85,7 @@ class ParsedIntentPayload(BaseModel):
 
     @model_validator(mode="after")
     def _backfill_start_time_for_deadline_only(self) -> ParsedIntentPayload:
-        """若模型对“X点前截止”类硬DDL仅填了 end_time 而将 start_time 留空，自动回填至 start_time，防止漏出周计划、.ics 与提前10分钟提醒。"""
+        """若模型对“X点前截止”类硬DDL仅填了 end_time 而将 start_time 留空，自动回填至 start_time。"""
         if self.start_time is None and self.end_time is not None:
             self.start_time = self.end_time
             self.end_time = None
@@ -117,7 +120,7 @@ def validate_intent_semantics(
             errors.append(
                 f"禁止创建早于当前时间的日程：解析出的 start_time={payload.start_time.isoformat()} "
                 f"早于当前时间 {current.isoformat(timespec='seconds')}。"
-                "如果用户输入描述的是已经发生的过去事件，或该时刻今天已过且未要求改期，请将 action 设为 'ignore' 并在 reason 中说明原因。"
+                "如果用户输入描述的是已经发生的过去事件，或该时刻今天已过且未要求改期，请将 action 设为 'ignore' 并在 reply_hint 中用友好中文提醒用户。"
             )
 
     return errors

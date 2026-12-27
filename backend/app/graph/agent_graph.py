@@ -53,17 +53,18 @@ _active_owner_var: ContextVar[str] = ContextVar("active_owner_username", default
 
 MAX_SELF_CORRECTION_RETRIES = 3
 
-SYSTEM_PROMPT_TEMPLATE = """你是日程解析引擎。严格查下方锚定周历表，并**仅输出严格符合下方键结构的单个 JSON 对象**（禁止任何多余文字）：
+SYSTEM_PROMPT_TEMPLATE = """你是用户的私人日程与任务语义解析引擎。严格查下方锚定周历表，并**仅输出严格符合下方键结构的单个 JSON 对象**（禁止任何多余文字）：
 {calendar_table}
 
 必须包含全部键（不可遗漏 "action"）：
-{{"action":"create|update|cancel|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"reason":""}}
+{{"action":"create|update|cancel|query|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"query_scope":null,"reply_hint":null,"reason":""}}
 
 判定规则：
 - action:
-  * "ignore": 闲聊、感谢、纯查询日程、已完成过去事件、或今天已过且未要求改期的时刻（严禁私自篡改日期）。
+  * "query": 用户在询问日程安排、任务是否完成、还剩哪些待办、某天忙不忙或进度情况（此时设置 query_scope 为 "today"|"tomorrow"|"week"|"next_week"|"last_week"|"unfinished" 之一）。
   * "create": 明确未来日程、DDL、或无具体时间的待办事项。
   * "update": 明确要求修改/推迟/改期已有日程；"cancel": 明确取消已有日程。
+  * "ignore": 纯闲聊、寒暄、已完成过去事件的陈述、或今天已过且未要求改期的时刻（此时务必在 reply_hint 中写一句自然亲切的中文回复给用户，不要暴露内部判断规则）。
 - start_time / end_time: 带 +08:00 时区的 ISO-8601 字符串或 null。
 - authority_level: "high"(答辩/导师会议/面试/教务硬截止) | "medium"(常规) | "low"(杂事)。
 - estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
@@ -92,8 +93,9 @@ _ANALYTICS_BLOCK_SIGNALS = re.compile(
 _QUERY_PATTERNS = re.compile(
     r"(?:^(?:我)?(?:本周|这周|下周|上周|今天|今日|明天|明日|后天)?(?:的)?(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项)(?:有哪些|是什么|吗|呢)?$"
     r"|查日程|查计划|查安排|查待办"
-    r"|(?:查看|查一下|查查|看看|看下|列出|展示|显示|打开|帮我看|帮我查|告诉我|说一下).{0,10}(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项|未完成)"
-    r"|(?:有什么|有啥|都有什么|都有啥|有哪些|干啥|干什么|干嘛|做什么|要做啥|要做什么|要干啥|要干什么|要干嘛|还有什么|还有啥)(?:.{0,6}(?:安排|计划|日程|事|任务|待办|事项))?"
+    r"|(?:查看|查一下|查查|看看|看下|列出|展示|显示|打开|帮我看|帮我查|告诉我|说一下).{0,10}(?:周计划|计划表|日程表|日程|安排|计划|任务|待办|事项|未完成|进度|完成情况)"
+    r"|(?:有什么|有啥|都有什么|都有啥|有哪些|干啥|干什么|干嘛|做什么|要做啥|要做什么|要干啥|要干什么|要干嘛|还有什么|还有啥|还剩|剩下)(?:.{0,8}(?:安排|计划|日程|事|任务|待办|事项|没做|没完成))?"
+    r"|(?:完成了吗|做完了吗|搞定了吗|都完成了吗|都做完了吗|有没有完成|完成情况|没完成|没做完|忙不忙|空不空)"
     r"|未完成(?:的)?(?:事项|任务|日程)?)"
 )
 _QUERY_BLOCK_SIGNALS = re.compile(
@@ -566,27 +568,31 @@ async def analytics_node(state: AgentState) -> AgentState:
 
 
 async def query_node(state: AgentState) -> AgentState:
-    """日程与周计划查询分支：0 Token 直查 PostgreSQL 并经 calendar-ledger-mcp 附带周日~周六周计划卡片。"""
+    """日程与周计划查询分支：支持快路径 0 Token 与 LLM 语义兜底查库，并附带周日~周六周计划卡片。"""
     t0 = time.perf_counter()
     now_iso = state.get("reference_now_iso")
     now_dt = datetime.fromisoformat(now_iso) if now_iso else get_now()
     user_text = state.get("user_text") or ""
+    intent = state.get("validated_intent") or {}
+    query_scope = str(intent.get("query_scope") or "").strip().lower()
 
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
     week_offset = 0
-    if "下周" in user_text:
+    if query_scope == "next_week" or "下周" in user_text:
         week_offset = 1
         _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=1)
         label = "下周（周日~周六）"
-    elif "上周" in user_text:
+    elif query_scope == "last_week" or "上周" in user_text:
         week_offset = -1
         _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=-1)
         label = "上周（周日~周六）"
-    elif any(k in user_text for k in ("本周", "这周", "周计划", "计划表", "日程表")):
+    elif query_scope == "week" or any(
+        k in user_text for k in ("本周", "这周", "周计划", "计划表", "日程表")
+    ):
         week_offset = 0
         _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=0)
         label = "本周（周日~周六）"
-    elif any(k in user_text for k in ("明天", "明日")):
+    elif query_scope == "tomorrow" or any(k in user_text for k in ("明天", "明日")):
         start_dt = day_start + timedelta(days=1)
         end_dt = start_dt + timedelta(days=1)
         label = f"明天（{start_dt.strftime('%Y-%m-%d')}）"
@@ -619,16 +625,17 @@ async def query_node(state: AgentState) -> AgentState:
     executed.append("query_node")
 
     return {
+        "route_intent": "query_schedule",
         "query_label": label,
         "query_results": rows,
         "weekly_plan_payload": weekly_plan,
         "mcp_calls": mcp_calls,
         "is_valid": True,
         "final_action": "query_schedule",
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "context_watermark_ratio": 0.0,
+        "prompt_tokens": int(state.get("prompt_tokens") or 0),
+        "completion_tokens": int(state.get("completion_tokens") or 0),
+        "total_tokens": int(state.get("total_tokens") or 0),
+        "context_watermark_ratio": float(state.get("context_watermark_ratio") or 0.0),
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
@@ -912,6 +919,9 @@ async def validate_node(state: AgentState) -> AgentState:
 
 def route_after_validate(state: AgentState) -> str:
     if state.get("is_valid"):
+        intent = state.get("validated_intent") or {}
+        if intent.get("action") == EventAction.QUERY.value:
+            return "query_node"
         return "guard_and_conflict_node"
 
     retry_count = int(state.get("retry_count") or 0)
@@ -919,7 +929,6 @@ def route_after_validate(state: AgentState) -> str:
     if retry_count < max_retries:
         return "parse_node"
     return "reply_node"
-
 
 async def guard_and_conflict_node(state: AgentState) -> AgentState:
     """确定性安全与负载守卫：Scope Guard 高权威门禁 + 时间重叠 + DAG 阻塞 + 个人容量超载 A/B 审批。"""
@@ -1406,15 +1415,28 @@ async def reply_node(state: AgentState) -> AgentState:
         final_action = "query_schedule"
         label = state.get("query_label") or "该时段"
         rows = state.get("query_results") or []
-        if not rows:
-            reply = f"{label}目前还没有安排日程，你可以直接发我需要添加的事项，或查看本周计划。"
+        active_rows = [r for r in rows if r.get("status") != "cancelled"]
+        done_rows = [r for r in active_rows if r.get("status") == "done"]
+        pending_rows = [r for r in active_rows if r.get("status") != "done"]
+        if not active_rows:
+            reply = f"{label}目前还没有安排日程，暂时没有待办事项。需要添加新安排直接告诉我即可。"
         else:
-            lines = [f"{label}共有 **{len(rows)}** 项安排："]
-            for idx, r in enumerate(rows, 1):
+            if len(pending_rows) == 0:
+                header = f"{label}共有 **{len(active_rows)}** 项安排，已经全部完成啦！"
+            elif len(done_rows) > 0:
+                header = (
+                    f"{label}共有 **{len(active_rows)}** 项安排"
+                    f"（已完成 {len(done_rows)} 项，待完成 {len(pending_rows)} 项）："
+                )
+            else:
+                header = f"{label}共有 **{len(active_rows)}** 项待完成安排："
+            lines = [header]
+            for idx, r in enumerate(active_rows, 1):
                 t_str = _format_local_hhmm(r.get("start_time"))
                 loc = f" · {r['location']}" if r.get("location") else ""
+                status_icon = "✅" if r.get("status") == "done" else "⚠️" if r.get("status") == "blocked" else "⏳"
                 flag = "（待上游完成）" if r.get("status") == "blocked" else ""
-                lines.append(f"{idx}. `{t_str}` **{r['title']}**{loc}{flag}")
+                lines.append(f"{idx}. {status_icon} `{t_str}` **{r['title']}**{loc}{flag}")
             reply = "\n".join(lines)
     elif final_action == "approval_rejected":
         reply = "好的，已取消这次调整，原来的日程安排保持不变。"
@@ -1478,9 +1500,12 @@ async def reply_node(state: AgentState) -> AgentState:
     else:
         action = intent.get("action", "ignore")
         final_action = action
-        reason = intent.get("reason")
         if action == "ignore":
-            reply = f"收到啦，这条消息暂未加入日程。{f'（{reason}）' if reason else ''}"
+            reply_hint = str(intent.get("reply_hint") or "").strip()
+            reply = (
+                reply_hint
+                or "收到啦！如果想添加日程、查今天任务进度或看实验状态，随时直接跟我说。"
+            )
         else:
             reply = f"暂时没有在日程里找到「{intent.get('title') or ''}」，你可以核对一下标题再告诉我。"
 
@@ -1553,6 +1578,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         route_after_validate,
         {
             "guard_and_conflict_node": "guard_and_conflict_node",
+            "query_node": "query_node",
             "parse_node": "parse_node",
             "reply_node": "reply_node",
         },
