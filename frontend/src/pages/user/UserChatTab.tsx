@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Bell,
   CalendarCheck,
+  CalendarDays,
+  CheckCircle2,
   Clock,
+  Cpu,
+  FileText,
+  GitCommitHorizontal,
+  History,
   ImagePlus,
   Keyboard,
   Loader2,
@@ -28,15 +35,92 @@ import type {
   RolloverAction,
 } from "../../types";
 
-const QUICK_CHIPS = ["今日安排", "查实验进度", "生成周报"];
+interface QuickChipItem {
+  label: string;
+  prompt: string;
+  icon: "calendar" | "cpu" | "check" | "report" | "git";
+}
+
+const QUICK_CHIPS: QuickChipItem[] = [
+  { label: "今日安排", prompt: "今日安排", icon: "calendar" },
+  { label: "查电脑状态", prompt: "帮我查一下我的电脑状态", icon: "cpu" },
+  { label: "未完成事项", prompt: "我还有哪些未完成的任务？", icon: "check" },
+  { label: "生成周报", prompt: "帮我生成本周周报", icon: "report" },
+  { label: "GitHub 提交", prompt: "我今天 GitHub commit 了多少次？", icon: "git" },
+];
+
+interface RecommendedTaskCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  prompt: string;
+  tag: string;
+  accent: string;
+  iconBg: string;
+  icon: typeof CalendarDays;
+}
+
+const RECOMMENDED_TASKS: RecommendedTaskCard[] = [
+  {
+    id: "today",
+    title: "今日排期与待办",
+    subtitle: "一览今天安排与未完成清单",
+    prompt: "帮我看看今天的日程和未完成事项",
+    tag: "日程",
+    accent: "hover:border-blue-300/90 hover:shadow-blue-500/10",
+    iconBg: "bg-blue-50 text-[#2563EB]",
+    icon: CalendarDays,
+  },
+  {
+    id: "device",
+    title: "远程巡检电脑",
+    subtitle: "实时查显卡、内存或开向日葵",
+    prompt: "帮我查一下我的电脑状态和显卡显存",
+    tag: "跨设备",
+    accent: "hover:border-emerald-300/90 hover:shadow-emerald-500/10",
+    iconBg: "bg-emerald-50 text-[#10B981]",
+    icon: Cpu,
+  },
+  {
+    id: "report",
+    title: "一键生成周报",
+    subtitle: "自动汇总日程产出与代码提交",
+    prompt: "帮我生成本周周报",
+    tag: "周报",
+    accent: "hover:border-violet-300/90 hover:shadow-violet-500/10",
+    iconBg: "bg-violet-50 text-violet-600",
+    icon: FileText,
+  },
+  {
+    id: "recall",
+    title: "回顾历史复盘",
+    subtitle: "快速捞出上次会议与遗留问题",
+    prompt: "帮我回顾上次组会的复盘和遗留问题",
+    tag: "记忆",
+    accent: "hover:border-amber-300/90 hover:shadow-amber-500/10",
+    iconBg: "bg-amber-50 text-amber-600",
+    icon: History,
+  },
+];
+
+function getTimeGreeting(): string {
+  const h = new Date().getHours();
+  if (h < 6) return "夜深了，注意休息";
+  if (h < 12) return "早上好";
+  if (h < 14) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+}
 
 const USER_NODE_LABELS: Record<string, string> = {
   dedup_node: "正在核对是否重复...",
   route_node: "理解你的意图...",
+  casual_chat_node: "正在认真思考回复...",
   query_node: "正在查看你的日程...",
   workspace_query_node: "正在查看 GitHub 绑定与提交记录...",
   knowledge_recall_node: "回忆上次复盘记录...",
-  device_probe_node: "正在查看实验电脑状态...",
+  device_probe_node: "正在连接你的电脑...",
+  device_approval_node: "等待你确认电脑操作...",
   analytics_node: "整理本周负荷与周报...",
   parse_node: "整理日程细节...",
   validate_node: "校验时间安排...",
@@ -179,51 +263,133 @@ export function UserChatTab({
   };
 
   const showOverlay = isHoldingVoice || isRecording;
+  const isFreshConversation = messages.length <= 1;
+
+  const renderChipIcon = (kind: QuickChipItem["icon"]) => {
+    switch (kind) {
+      case "calendar":
+        return <CalendarDays className="h-3.5 w-3.5 text-[#2563EB]" />;
+      case "cpu":
+        return <Cpu className="h-3.5 w-3.5 text-[#10B981]" />;
+      case "check":
+        return <CheckCircle2 className="h-3.5 w-3.5 text-amber-500" />;
+      case "report":
+        return <FileText className="h-3.5 w-3.5 text-violet-500" />;
+      case "git":
+        return <GitCommitHorizontal className="h-3.5 w-3.5 text-slate-600" />;
+    }
+  };
 
   return (
-    <div className="relative flex h-full flex-col bg-[#F7F8FA]">
-      {/* 极简顶栏 */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB]/80 bg-white/95 px-5 py-3.5 backdrop-blur-md">
-        <div className="flex items-center gap-2">
-          <h1 className="text-[17px] font-bold tracking-tight text-[#111827]">AI 首席幕僚</h1>
-          <span
-            className={`h-2 w-2 rounded-full ${
-              notifConnected ? "bg-[#10B981]" : "bg-amber-400"
-            }`}
-            title={notifConnected ? "实时提醒在线" : "连接中"}
-          />
+    <div className="relative flex h-full flex-col bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F3F5F9]">
+      {/* 高级磨砂玻璃顶栏 */}
+      <header className="flex shrink-0 items-center justify-between border-b border-slate-200/70 bg-white/85 px-4 py-3 backdrop-blur-xl">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white shadow-sm shadow-blue-500/25">
+            <Sparkles className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-[15px] font-bold tracking-tight text-[#0F172A]">AI 首席幕僚</h1>
+              <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
+                PRO
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 text-[10px] text-[#64748B]">
+              <span className="relative flex h-1.5 w-1.5">
+                {notifConnected && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
+                    notifConnected ? "bg-[#10B981]" : "bg-amber-400"
+                  }`}
+                />
+              </span>
+              <span>{notifConnected ? "实时守护在线 · 支持日程、电脑与闲聊" : "正在建立实时连接..."}</span>
+            </div>
+          </div>
         </div>
         <button
           type="button"
           onClick={onOpenRollover}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-[#111827] transition hover:bg-slate-100"
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
           title="查看今日未完成提醒"
         >
-          <Bell className="h-5 w-5" />
+          <Bell className="h-4.5 w-4.5" />
         </button>
       </header>
 
       {/* 对话流 */}
       <main className="flex-1 space-y-4 overflow-y-auto px-4 py-5">
+        {isFreshConversation && (
+          <section className="animate-chat-in relative overflow-hidden rounded-3xl border border-white/80 bg-gradient-to-br from-white via-blue-50/40 to-indigo-50/50 p-4 shadow-[0_8px_30px_rgba(37,99,235,0.06)]">
+            <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-blue-400/15 blur-2xl" />
+            <div className="pointer-events-none absolute -bottom-10 -left-8 h-24 w-24 rounded-full bg-indigo-400/10 blur-2xl" />
+
+            <div className="relative">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-100 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] shadow-sm">
+                <Sparkles className="h-3 w-3" />
+                <span>{getTimeGreeting()} · 为你推荐的快捷任务</span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                {RECOMMENDED_TASKS.map((task, idx) => {
+                  const Icon = task.icon;
+                  return (
+                    <button
+                      key={task.id}
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => onSendText(task.prompt, null, null)}
+                      style={{ animationDelay: `${idx * 65}ms` }}
+                      className={`animate-chat-in group flex flex-col items-start rounded-2xl border border-slate-200/80 bg-white/90 p-3 text-left shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] disabled:opacity-50 ${task.accent}`}
+                    >
+                      <div className="flex w-full items-center justify-between">
+                        <span
+                          className={`flex h-7 w-7 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-105 ${task.iconBg}`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-all duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[#2563EB]" />
+                      </div>
+                      <div className="mt-2.5 text-[13px] font-semibold text-[#0F172A]">
+                        {task.title}
+                      </div>
+                      <div className="mt-0.5 line-clamp-1 text-[11px] text-[#64748B]">
+                        {task.subtitle}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="mt-3 text-center text-[11px] text-[#64748B]">
+                直接发语音、贴截图排日程，或者随便找我聊聊天、叙叙旧都可以
+              </p>
+            </div>
+          </section>
+        )}
+
         {messages.map((msg) => {
           const voice = msg.voiceNote;
           const isPlaying = playingVoiceId === msg.id;
 
           if (voice) {
             return (
-              <div key={msg.id} className="flex flex-col items-end gap-1.5">
+              <div key={msg.id} className="animate-chat-in flex flex-col items-end gap-1.5">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => onPlayVoice(msg.id, voice.audioUrl)}
                     style={{ width: `${Math.min(200, 96 + voice.durationSeconds * 8)}px` }}
-                    className="flex items-center justify-end gap-2 rounded-2xl bg-[#10B981] px-3.5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-600"
+                    className="flex items-center justify-end gap-2 rounded-2xl rounded-tr-md bg-gradient-to-r from-[#10B981] to-teal-500 px-3.5 py-2.5 text-sm font-medium text-white shadow-sm shadow-emerald-500/20 transition hover:brightness-105 active:scale-[0.98]"
                   >
                     <span className="text-xs">{voice.durationSeconds}&Prime;</span>
                     <Volume2 className={`h-4 w-4 ${isPlaying ? "animate-pulse" : ""}`} />
                   </button>
                 </div>
-                <div className="max-w-[82%] rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs text-[#111827] shadow-sm">
+                <div className="max-w-[82%] rounded-2xl border border-slate-200/80 bg-white/95 px-3.5 py-2 text-xs text-[#111827] shadow-sm">
                   {voice.status === "processing" ? (
                     <span className="inline-flex items-center gap-1.5 text-[#6B7280]">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -241,13 +407,13 @@ export function UserChatTab({
 
           if (msg.role === "user") {
             return (
-              <div key={msg.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl bg-[#2563EB] px-4 py-2.5 text-sm leading-relaxed text-white shadow-sm">
+              <div key={msg.id} className="animate-chat-in flex justify-end">
+                <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-gradient-to-br from-[#2563EB] to-[#4F46E5] px-4 py-2.5 text-sm leading-relaxed text-white shadow-md shadow-blue-600/15">
                   {msg.imagePreviewUrl && (
                     <img
                       src={msg.imagePreviewUrl}
                       alt="上传图片"
-                      className="mb-2 max-h-48 rounded-xl object-cover"
+                      className="mb-2 max-h-48 rounded-xl object-cover ring-1 ring-white/25"
                     />
                   )}
                   <div className="whitespace-pre-wrap break-words">{msg.content}</div>
@@ -260,17 +426,30 @@ export function UserChatTab({
           const approval = msg.pendingApproval;
 
           return (
-            <div key={msg.id} className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-[#2563EB] shadow-sm">
+            <div key={msg.id} className="animate-chat-in flex items-start gap-2.5">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white shadow-sm shadow-blue-500/20">
                 <Sparkles className="h-4 w-4" />
               </div>
 
               <div className="min-w-0 max-w-[86%] flex-1 space-y-2.5">
-                <div className="rounded-[18px] border border-[#E5E7EB] bg-white px-4 py-3.5 text-sm text-[#111827] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
+                <div className="rounded-2xl rounded-tl-md border border-slate-200/80 bg-white/95 px-4 py-3.5 text-sm text-[#0F172A] shadow-[0_4px_20px_rgba(15,23,42,0.04)] backdrop-blur-sm">
                   {msg.activeNode && (
-                    <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#2563EB]">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      {USER_NODE_LABELS[msg.activeNode] ?? "处理中..."}
+                    <div className="animate-shimmer-pill mb-2 inline-flex items-center gap-2 rounded-full border border-blue-100 px-3 py-1 text-xs font-medium text-[#2563EB]">
+                      <span className="inline-flex items-center gap-0.5">
+                        <span
+                          className="animate-typing-dot h-1.5 w-1.5 rounded-full bg-[#2563EB]"
+                          style={{ animationDelay: "0ms" }}
+                        />
+                        <span
+                          className="animate-typing-dot h-1.5 w-1.5 rounded-full bg-[#4F46E5]"
+                          style={{ animationDelay: "160ms" }}
+                        />
+                        <span
+                          className="animate-typing-dot h-1.5 w-1.5 rounded-full bg-[#2563EB]"
+                          style={{ animationDelay: "320ms" }}
+                        />
+                      </span>
+                      <span>{USER_NODE_LABELS[msg.activeNode] ?? "处理中..."}</span>
                     </div>
                   )}
 
@@ -555,11 +734,15 @@ export function UserChatTab({
               <Trash2 className="h-10 w-10 text-white" />
             ) : (
               <div className="flex h-10 items-end gap-1.5">
-                <span className="h-4 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                <span className="h-8 w-1.5 animate-pulse rounded-full bg-emerald-300" />
-                <span className="h-6 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                <span className="h-9 w-1.5 animate-pulse rounded-full bg-emerald-300" />
-                <span className="h-5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                {[0, 120, 240, 100, 280].map((delay, idx) => (
+                  <span
+                    key={idx}
+                    style={{ animationDelay: `${delay}ms` }}
+                    className={`animate-voice-bar w-1.5 rounded-full ${
+                      idx % 2 === 0 ? "h-8 bg-emerald-400" : "h-10 bg-teal-300"
+                    }`}
+                  />
+                ))}
               </div>
             )}
             <div className="mt-3 font-mono text-sm font-semibold">
@@ -572,24 +755,25 @@ export function UserChatTab({
         </div>
       )}
 
-      {/* 快捷提示芯片 + 极简输入栏（支持文字 / 按住说话切换） */}
-      <div className="shrink-0 bg-[#F7F8FA] px-4 pb-3 pt-1">
-        <div className="mb-2.5 flex items-center gap-2 overflow-x-auto">
+      {/* 快捷推荐任务芯片 + 悬浮磨砂输入栏（支持文字 / 按住说话切换） */}
+      <div className="shrink-0 bg-gradient-to-t from-[#F3F5F9] via-[#F3F5F9]/95 to-transparent px-4 pb-3 pt-2">
+        <div className="no-scrollbar mb-2.5 flex items-center gap-2 overflow-x-auto pb-0.5">
           {QUICK_CHIPS.map((chip) => (
             <button
-              key={chip}
+              key={chip.label}
               type="button"
               disabled={isSending}
-              onClick={() => onSendText(chip, null, null)}
-              className="shrink-0 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#111827] shadow-sm transition hover:border-blue-300 hover:text-[#2563EB]"
+              onClick={() => onSendText(chip.prompt, null, null)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs font-medium text-[#1E293B] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-blue-300 hover:text-[#2563EB] hover:shadow active:scale-95 disabled:opacity-50"
             >
-              {chip}
+              {renderChipIcon(chip.icon)}
+              <span>{chip.label}</span>
             </button>
           ))}
         </div>
 
         {imagePreview && (
-          <div className="relative mb-2 inline-flex rounded-xl border border-[#E5E7EB] bg-white p-1">
+          <div className="animate-chat-in relative mb-2 inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
             <img src={imagePreview} alt="待发送图片" className="h-14 w-14 rounded-lg object-cover" />
             <button
               type="button"
@@ -598,7 +782,7 @@ export function UserChatTab({
                 setImagePreview(null);
                 if (fileInputRef.current) fileInputRef.current.value = "";
               }}
-              className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white"
+              className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white shadow"
             >
               <X className="h-3 w-3" />
             </button>
@@ -607,7 +791,7 @@ export function UserChatTab({
 
         <form
           onSubmit={handleSubmit}
-          className="flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-2 py-1.5 shadow-sm"
+          className="flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-2 py-1.5 shadow-[0_6px_24px_rgba(15,23,42,0.06)] transition-all focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-500/10"
         >
           <input
             ref={fileInputRef}
@@ -677,7 +861,7 @@ export function UserChatTab({
               <button
                 type="submit"
                 disabled={isSending || (!inputText.trim() && !selectedImage)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white shadow-sm shadow-blue-500/25 transition hover:brightness-110 active:scale-95 disabled:opacity-40"
               >
                 {isSending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
