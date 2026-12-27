@@ -5,8 +5,11 @@ import os
 import platform
 import socket
 import sys
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+_CONFIG_LOCK = threading.RLock()
 
 DEFAULT_SERVER_URL = "https://assistance.mianba.vip"
 AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -55,13 +58,12 @@ class AgentConfig:
         return (self.server_url or DEFAULT_SERVER_URL).strip().rstrip("/")
 
     def save(self) -> None:
-        path = get_config_path()
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(asdict(self), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        tmp.replace(path)
+        with _CONFIG_LOCK:
+            path = get_config_path()
+            tmp = path.with_name(f"config.{threading.get_ident()}.tmp")
+            payload = json.dumps(asdict(self), ensure_ascii=False, indent=2)
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
 
     @classmethod
     def load(cls) -> AgentConfig:

@@ -29,6 +29,16 @@ FORBIDDEN_WRITE_EXTENSIONS = {
     ".reg",
     ".lnk",
     ".pif",
+    ".py",
+    ".pyw",
+    ".hta",
+    ".jar",
+    ".url",
+    ".scf",
+    ".msc",
+    ".cpl",
+    ".chm",
+    ".inf",
 }
 
 FORBIDDEN_PATH_SEGMENTS = {
@@ -81,6 +91,7 @@ def resolve_allowed_path(
 
     cleaned = (raw_path or "").strip()
     if not cleaned or cleaned in {".", "/"}:
+        _check_forbidden_segments(roots[0])
         return roots[0], roots[0]
 
     candidate_input = Path(cleaned).expanduser()
@@ -137,9 +148,13 @@ def resolve_allowed_path(
 def validate_write_target(target: Path, root: Path) -> None:
     if target == root:
         raise SandboxPolicyError("禁止直接覆写或删除已授权的根目录本身。")
-    if TRASH_DIR_NAME in target.parts:
+    if any(part.lower() == TRASH_DIR_NAME.lower() for part in target.parts):
         raise SandboxPolicyError("禁止直接修改隔离回收目录内的文件。")
-    suffix = target.suffix.lower()
+    # Windows NTFS 会静默剥离文件名末尾的点与空格，必须先规范化再校验后缀防绕过
+    normalized_name = target.name.rstrip(". ")
+    if not normalized_name:
+        raise SandboxPolicyError("安全红线拦截：目标文件名不合法。")
+    suffix = Path(normalized_name).suffix.lower()
     if suffix in FORBIDDEN_WRITE_EXTENSIONS:
         raise SandboxPolicyError(
             f"安全红线拦截：禁止 AI 写入或修改可执行/脚本后缀文件（{suffix}）。"
