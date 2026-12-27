@@ -113,6 +113,13 @@ async def _drive_graph_stream(
                 elif node_name == "analytics_node":
                     analytics_payload = node_output.get("analytics_payload")
                     weekly_report_payload = node_output.get("weekly_report_payload")
+                elif node_name == "casual_chat_node":
+                    metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
+                    metrics["completion_tokens"] = node_output.get("completion_tokens", 0)
+                    metrics["total_tokens"] = node_output.get("total_tokens", 0)
+                    metrics["context_watermark_ratio"] = node_output.get(
+                        "context_watermark_ratio", 0.0
+                    )
                 elif node_name == "knowledge_recall_node":
                     recalled_reflections = list(node_output.get("recalled_reflections") or [])
                     metrics["prompt_tokens"] = node_output.get("prompt_tokens", 0)
@@ -247,6 +254,7 @@ async def stream_chat_turn(
         "dedup_hit_count": 0,
         "existing_event": None,
         "route_intent": "",
+        "casual_reply": None,
         "query_label": "",
         "query_results": [],
         "weekly_plan_payload": None,
