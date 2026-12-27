@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowUpCircle,
   Check,
   Cpu,
+  Download,
   FolderOpen,
   Laptop,
   Loader2,
@@ -18,9 +20,15 @@ import {
 import {
   approveDevicePair,
   callDeviceRpc,
+  fetchLatestDesktopRelease,
   fetchMyDevices,
+  isNewerVersion,
+  recordDownloadedVersion,
   renameMyDevice,
   revokeMyDevice,
+  triggerDeviceSelfUpdate,
+  triggerSilentExeDownload,
+  type DesktopAgentReleaseInfo,
   type UserDeviceItem,
 } from "../api/devices";
 import { navigateTo } from "../pages/navigation";
@@ -70,14 +78,20 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   const [quickName, setQuickName] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairNotice, setPairNotice] = useState<DeviceActionFeedback | null>(null);
+  const [releaseInfo, setReleaseInfo] = useState<DesktopAgentReleaseInfo | null>(null);
+  const [downloadHint, setDownloadHint] = useState<string | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
 
   const loadDevices = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await fetchMyDevices();
+      const [list, rel] = await Promise.all([
+        fetchMyDevices(),
+        fetchLatestDesktopRelease().catch(() => null),
+      ]);
       setDevices(list);
+      if (rel) setReleaseInfo(rel);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载设备列表失败");
     } finally {
@@ -146,6 +160,51 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleSelfUpdate = async (dev: UserDeviceItem) => {
+    const key = `update:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await triggerDeviceSelfUpdate(dev.id);
+      if (res.ok && res.target_version) {
+        recordDownloadedVersion(res.target_version);
+      }
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: {
+          ok: res.ok,
+          text:
+            res.message ||
+            (res.ok
+              ? `已推送 v${res.target_version} 到电脑并开始自动安装`
+              : res.error || "推送更新失败"),
+        },
+      }));
+      if (res.ok && res.restarting) {
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current);
+        }
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null;
+          void loadDevices();
+          onChanged?.();
+        }, 4500);
+      }
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "推送更新失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDirectDownload = () => {
+    triggerSilentExeDownload(releaseInfo);
+    const verLabel = releaseInfo?.version ? ` v${releaseInfo.version}` : "";
+    setDownloadHint(`已开始下载桌面端${verLabel}（chief-agent.exe），无需跳转页面。`);
   };
 
   const handleSaveRename = async (deviceId: string) => {
@@ -330,6 +389,7 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
                       <div className="mt-0.5 truncate text-[11px] text-[#6B7280]">
                         {dev.hostname || "未上报主机名"}
                         {dev.os_info ? ` · ${dev.os_info}` : ""}
+                        {dev.agent_version ? ` · v${dev.agent_version}` : ""}
                       </div>
                     </div>
 
@@ -402,6 +462,24 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
                       开向日葵
                     </button>
 
+                    {dev.is_online &&
+                      releaseInfo?.available &&
+                      isNewerVersion(releaseInfo.version, dev.agent_version) && (
+                        <button
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleSelfUpdate(dev)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-100 disabled:opacity-45"
+                        >
+                          {busyKey === `update:${dev.id}` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <ArrowUpCircle className="h-3 w-3" />
+                          )}
+                          更新至 v{releaseInfo.version}
+                        </button>
+                      )}
+
                     {isConfirmRevoke ? (
                       <div className="ml-auto flex items-center gap-1">
                         <button
@@ -451,15 +529,39 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
 
         {/* 2 步添加新电脑 */}
         <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs">
-          <div className="flex items-center gap-1.5 font-semibold text-[#111827]">
-            <Plus className="h-4 w-4 text-[#2563EB]" />
-            <span>2 步添加新电脑</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-[#111827]">
+              <Plus className="h-4 w-4 text-[#2563EB]" />
+              <span>2 步添加新电脑</span>
+            </div>
+            {releaseInfo?.available && (
+              <button
+                type="button"
+                onClick={handleDirectDownload}
+                className="inline-flex items-center gap-1 rounded-full border border-blue-200/80 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-50"
+                title="点击直接下载 Windows 客户端，无需跳转页面"
+              >
+                <Download className="h-3 w-3" />
+                <span>下载客户端</span>
+                {releaseInfo.version && (
+                  <span className="font-mono text-[10px] text-slate-400">
+                    v{releaseInfo.version}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
           <p className="mt-1 text-[11px] leading-relaxed text-[#374151]">
-            1. 在电脑上双击运行 <code className="font-mono">chief-agent.exe</code>；
+            1. 在电脑上双击运行 <code className="font-mono">chief-agent.exe</code>
+            {releaseInfo?.available ? "（右上角可直接下载最新版）" : ""}；
             <br />
             2. 在弹出的网页点「确认绑定」，或者把电脑显示的 <strong>6 位配对码</strong> 填在下面直接确认：
           </p>
+          {downloadHint && (
+            <div className="mt-2 rounded-xl bg-white/90 px-2.5 py-1.5 text-[11px] text-[#2563EB]">
+              {downloadHint}
+            </div>
+          )}
 
           <div className="mt-2.5 grid grid-cols-2 gap-2">
             <input
