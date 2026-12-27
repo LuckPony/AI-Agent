@@ -3,11 +3,13 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.core.storage import storage_service
+from app.models.knowledge import VoiceJob
 from app.repositories.event_repo import EventRepository
 from app.repositories.knowledge_repo import ReflectionRepository, VoiceJobRepository
 from app.schemas.knowledge import (
@@ -35,6 +37,18 @@ async def create_event_reflection(
     """记录事件后感悟复盘与实际耗时：通过 knowledge-mcp 向量化写入 pgvector 并回填日程状态。"""
     if await EventRepository(session).get_by_id(event_id, owner_username=current_user) is None:
         raise HTTPException(status_code=404, detail="未找到指定日程事件。")
+    if payload.audio_object_key:
+        owned_voice = await session.scalar(
+            select(VoiceJob.id).where(
+                VoiceJob.object_key == payload.audio_object_key,
+                VoiceJob.owner_username == current_user,
+            )
+        )
+        if owned_voice is None:
+            raise HTTPException(
+                status_code=403,
+                detail="无权关联该语音附件（仅可关联当前账号上传的语音文件）。",
+            )
     try:
         result, _ = await mcp_client.save_reflection(
             event_id=str(event_id),
@@ -76,24 +90,20 @@ async def list_event_reflections(
 @router.post("/knowledge/search", response_model=KnowledgeSearchResponse)
 async def search_knowledge_reflections(
     payload: KnowledgeSearchRequest,
-    session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> KnowledgeSearchResponse:
-    """经 knowledge-mcp 执行 pgvector 语义检索，并严格按租户所有权过滤召回结果。"""
+    """经 knowledge-mcp 执行 pgvector 语义检索（SQL 层已按 Event.owner_username 严格隔离）。"""
     items, trace_entry = await mcp_client.search_reflections(
         query=payload.query,
         event_id=str(payload.event_id) if payload.event_id else None,
         category=payload.category,
         days_back=payload.days_back,
-        top_k=max(payload.top_k * 3, payload.top_k),
+        top_k=payload.top_k,
         owner_username=current_user,
     )
-    owned_rows = await EventRepository(session).list_events(limit=200, owner_username=current_user)
-    owned_ids = {str(ev.id) for ev in owned_rows}
-    filtered = [item for item in items if str(item.get("event_id")) in owned_ids][: payload.top_k]
     return KnowledgeSearchResponse(
         query=payload.query,
-        items=[KnowledgeRecallItem.model_validate(item) for item in filtered],
+        items=[KnowledgeRecallItem.model_validate(item) for item in items[: payload.top_k]],
         mcp_call=trace_entry,
     )
 
@@ -107,6 +117,9 @@ async def upload_voice_note(
     current_user: str = Depends(get_current_user),
 ) -> VoiceJobRead:
     """上传语音文件至 MinIO 并投递至 ARQ 异步队列执行 ASR 转写（零阻塞主 SSE 流）。"""
+    if event_id is not None:
+        if await EventRepository(session).get_by_id(event_id, owner_username=current_user) is None:
+            raise HTTPException(status_code=404, detail="未找到指定日程事件。")
     audio_bytes = await audio.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="上传的语音文件为空。")

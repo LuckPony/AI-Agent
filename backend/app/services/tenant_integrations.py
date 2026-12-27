@@ -11,7 +11,7 @@ logger = get_logger(__name__)
 
 
 def _allows_global_fallback(cleaned_owner: str) -> bool:
-    return not cleaned_owner or cleaned_owner == settings.admin_username
+    return bool(cleaned_owner) and cleaned_owner == settings.admin_username
 
 
 async def resolve_user_device_config(owner_username: str = "") -> dict[str, Any]:

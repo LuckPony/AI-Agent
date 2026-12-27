@@ -20,6 +20,17 @@ _COMMIT_INTENT_RE = re.compile(
 )
 _RECENT_7D_RE = re.compile(r"(近\s*7\s*天|最近\s*7\s*天|过去\s*7\s*天|过去一周|七天)")
 _WEEK_SCOPE_RE = re.compile(r"(本周|这周|这一周|一周)")
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _is_valid_github_repo(repo: str) -> bool:
+    cleaned = repo.strip()
+    return bool(cleaned) and ".." not in cleaned and bool(_GITHUB_REPO_RE.fullmatch(cleaned))
+
+
+def _sanitize_github_repo(repo: str) -> str:
+    cleaned = repo.strip()
+    return cleaned if _is_valid_github_repo(cleaned) else ""
 
 _GITHUB_CONTRIBUTIONS_QUERY = """
 query($from: DateTime!, $to: DateTime!) {
@@ -205,7 +216,7 @@ async def query_user_github_status_and_commits(
                     github_login = str(me_resp.json().get("login") or "").strip()
                     base_result["github_login"] = github_login
 
-            if repo and "/" in repo:
+            if repo and _is_valid_github_repo(repo):
                 # 精确分页拉取指定仓库（最多 10 页 * 100 条 = 1000 条）
                 for page in range(1, 11):
                     resp = await client.get(
@@ -437,13 +448,17 @@ async def resolve_user_github_credentials(
                                 "已保存 GitHub 凭据，但解密失败，请前往「我的 → GitHub 代码关联」重新授权。"
                             )
 
-    allow_global_fallback = not cleaned_owner or cleaned_owner == settings.admin_username
+    allow_global_fallback = bool(cleaned_owner) and cleaned_owner == settings.admin_username
     fallback_token = settings.github_token.strip() if allow_global_fallback else ""
     fallback_repo = settings.github_default_repo.strip() if allow_global_fallback else ""
 
     eff_token = token or fallback_token
-    eff_repo = requested_repo.strip() or user_repo or fallback_repo
-    configured = bool(eff_token or eff_repo or github_login or decrypt_error)
+    clean_requested = _sanitize_github_repo(requested_repo)
+    clean_user_repo = _sanitize_github_repo(user_repo)
+    clean_fallback_repo = _sanitize_github_repo(fallback_repo)
+    eff_repo = clean_requested or clean_user_repo or clean_fallback_repo
+    # 仅在用户实际绑定了 GitHub 令牌/仓库/账号时标记 configured，防止外部传入 ?repo= 伪造绑定
+    configured = bool(eff_token or clean_user_repo or clean_fallback_repo or github_login or decrypt_error)
 
     return {
         "configured": configured,

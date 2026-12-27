@@ -17,22 +17,22 @@ async def health_check() -> HealthResponse:
     db_error: str | None = None
     try:
         db_ok = await check_db_connection()
-    except Exception as exc:
-        db_error = str(exc)
+    except Exception:
+        db_error = "database_unavailable"
 
     redis_ok = False
     redis_error: str | None = None
     try:
         redis_ok = await check_redis_connection()
-    except Exception as exc:
-        redis_error = str(exc)
+    except Exception:
+        redis_error = "redis_unavailable"
 
     storage_ok = False
     storage_error: str | None = None
     try:
         storage_ok = await storage_service.check_health()
-    except Exception as exc:
-        storage_error = str(exc)
+    except Exception:
+        storage_error = "storage_unavailable"
 
     overall_status = "ok" if (db_ok and redis_ok and storage_ok) else "degraded"
     return HealthResponse(

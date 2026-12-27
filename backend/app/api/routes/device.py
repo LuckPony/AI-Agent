@@ -14,6 +14,7 @@ from app.core.database import AsyncSessionLocal, get_db
 from app.core.security import get_current_user
 from app.repositories.device_repo import DeviceRepository
 from app.repositories.event_repo import EventRepository
+from app.repositories.ledger_repo import LedgerRepository, build_event_snapshot
 from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.schemas.device import (
     DeviceLaunchRequest,
@@ -38,6 +39,7 @@ from app.schemas.device_relay import (
 from app.schemas.event import EventRead
 from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
+from app.services.tenant_integrations import resolve_user_device_config
 
 router = APIRouter(prefix="/api", tags=["device-relay-and-probe"])
 
@@ -424,9 +426,27 @@ async def probe_device(
         except (DeviceOfflineError, TimeoutError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    # 无在线 WSS 桌面端时兼容旧版 device-probe-mcp
+    if device_id is not None:
+        raise HTTPException(
+            status_code=503,
+            detail="指定的电脑当前不在线或不属于当前账号。",
+        )
+
+    dev_cfg = await resolve_user_device_config(current_user)
+    if not dev_cfg.get("configured"):
+        raise HTTPException(
+            status_code=503,
+            detail=str(
+                dev_cfg.get("error")
+                or "你还没有在线的电脑客户端，请在电脑端运行 chief-agent.exe 完成绑定。"
+            ),
+        )
+
+    # 无在线 WSS 桌面端时兼容旧版 device-probe-mcp（严格传递当前租户）
     mcp_calls = []
-    status_data, status_trace = await mcp_client.probe_device_status()
+    status_data, status_trace = await mcp_client.probe_device_status(
+        owner_username=current_user
+    )
     mcp_calls.append(status_trace)
 
     user_default_alias = ""
@@ -448,6 +468,7 @@ async def probe_device(
         log_data, log_trace = await mcp_client.tail_experiment_log(
             log_alias=chosen_alias,
             tail_lines=tail_lines,
+            owner_username=current_user,
         )
         mcp_calls.append(log_trace)
         if log_data:
@@ -514,10 +535,27 @@ async def launch_device_app(
         except (DeviceOfflineError, TimeoutError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    if device_id is not None:
+        raise HTTPException(
+            status_code=503,
+            detail="指定的电脑当前不在线或不属于当前账号。",
+        )
+
+    dev_cfg = await resolve_user_device_config(current_user)
+    if not dev_cfg.get("configured"):
+        raise HTTPException(
+            status_code=503,
+            detail=str(
+                dev_cfg.get("error")
+                or "你还没有在线的电脑客户端，请在电脑端运行 chief-agent.exe 完成绑定。"
+            ),
+        )
+
     try:
         data, trace = await mcp_client.launch_whitelisted_app(
             app=payload.app.value,
             reason=payload.reason,
+            owner_username=current_user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -544,5 +582,13 @@ async def bind_event_probe_alias(
         raise HTTPException(status_code=404, detail="未找到指定日程。")
 
     alias = payload.probe_log_alias.strip() if payload.probe_log_alias else None
+    old_snap = build_event_snapshot(ev)
     updated = await repo.update_event_fields(ev, {"probe_log_alias": alias})
+    await LedgerRepository(session).append_version(
+        event=updated,
+        change_type="update",
+        old_snapshot=old_snap,
+        source_text=f"绑定实验日志别名：{alias or '已解绑'}",
+        actor=current_user,
+    )
     return EventRead.model_validate(updated)

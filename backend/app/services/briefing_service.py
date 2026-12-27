@@ -99,14 +99,17 @@ async def generate_pre_meeting_briefing(
     ]
     seen_refs = {(item["source"], item["ref_id"]) for item in workspace_evidence}
 
-    docs_res, docs_trace = await mcp_client.scan_local_docs(since_days=7, max_items=4)
-    mcp_calls.append(docs_trace)
-    for item in docs_res.get("items") or []:
-        key = (str(item.get("source")), str(item.get("ref_id")))
-        if key not in seen_refs:
-            workspace_evidence.append({**item, "linked": False})
-            seen_refs.add(key)
+    is_admin = event.owner_username == settings.admin_username
+    if is_admin:
+        docs_res, docs_trace = await mcp_client.scan_local_docs(since_days=7, max_items=4)
+        mcp_calls.append(docs_trace)
+        for item in docs_res.get("items") or []:
+            key = (str(item.get("source")), str(item.get("ref_id")))
+            if key not in seen_refs:
+                workspace_evidence.append({**item, "linked": False})
+                seen_refs.add(key)
 
+    commit_items: list[dict[str, Any]] = []
     if await has_user_github_binding(event.owner_username):
         gh_res, gh_trace = await mcp_client.fetch_github_commits(
             since_days=7,
@@ -115,7 +118,7 @@ async def generate_pre_meeting_briefing(
         )
         mcp_calls.append(gh_trace)
         commit_items = gh_res.get("items") or []
-    else:
+    elif is_admin:
         git_res, git_trace = await mcp_client.scan_local_git_commits(since_days=7, max_items=4)
         mcp_calls.append(git_trace)
         commit_items = git_res.get("items") or []

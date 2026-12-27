@@ -123,7 +123,15 @@ async def get_calendar_subscribe_info(
     current_user: str = Depends(get_current_user),
 ) -> CalendarSubscribeInfo:
     user = await UserRepository(session).get_by_username(current_user)
-    feed_token = user.ics_token if user is not None else settings.ics_feed_token
+    if user is not None:
+        feed_token = user.ics_token
+    elif current_user == settings.admin_username:
+        feed_token = settings.ics_feed_token
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="当前账号不存在或已失效，请重新登录。",
+        )
     return CalendarSubscribeInfo(
         ics_path=f"/api/calendar/feed.ics?token={feed_token}",
         reminder_minutes_before=10,

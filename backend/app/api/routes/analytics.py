@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -58,8 +58,11 @@ async def apply_capacity_plan_a(
         ev = await event_repo.get_by_id(item.event_id, owner_username=current_user)
         if ev is None:
             continue
-        new_start = datetime.fromisoformat(item.suggested_start_time)
-        new_end = datetime.fromisoformat(item.suggested_end_time)
+        try:
+            new_start = datetime.fromisoformat(item.suggested_start_time)
+            new_end = datetime.fromisoformat(item.suggested_end_time)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="建议时间格式不合法，应为 ISO 8601 格式。") from exc
         if first_proposed_dt is None:
             first_proposed_dt = new_start
         old_snap = build_event_snapshot(ev)

@@ -50,6 +50,7 @@ async def handle_check_time_conflicts(
     start_time_iso: str,
     end_time_iso: str,
     exclude_event_id: str | None = None,
+    owner_username: str | None = None,
 ) -> dict[str, Any]:
     start_dt = datetime.fromisoformat(start_time_iso)
     end_dt = datetime.fromisoformat(end_time_iso)
@@ -60,6 +61,7 @@ async def handle_check_time_conflicts(
             start_dt,
             end_dt,
             exclude_event_id=exclude_uuid,
+            owner_username=owner_username or settings.admin_username,
         )
     return {
         "conflict_count": len(overlaps),
@@ -67,9 +69,16 @@ async def handle_check_time_conflicts(
     }
 
 
-async def handle_get_event_ledger(event_id: str) -> dict[str, Any]:
+async def handle_get_event_ledger(
+    event_id: str,
+    owner_username: str | None = None,
+) -> dict[str, Any]:
     ev_uuid = uuid.UUID(event_id)
     async with AsyncSessionLocal() as session:
+        if owner_username:
+            ev = await EventRepository(session).get_by_id(ev_uuid, owner_username=owner_username)
+            if ev is None:
+                return {"event_id": event_id, "version_count": 0, "versions": []}
         ledger_repo = LedgerRepository(session)
         versions = await ledger_repo.list_versions(ev_uuid)
     return {
