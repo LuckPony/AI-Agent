@@ -15,6 +15,7 @@ try {
         --windowed `
         --name chief-agent `
         --hidden-import pystray._win32 `
+        --collect-data certifi `
         main.py
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller 打包失败 (exit $LASTEXITCODE)" }
 

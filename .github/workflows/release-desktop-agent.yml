@@ -1,0 +1,174 @@
+name: Build and Release Desktop Agent
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump level (patch / minor / major)"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release-desktop-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compute next auto-incremented semver tag
+        id: version
+        env:
+          BUMP_LEVEL: ${{ inputs.bump || 'patch' }}
+        run: |
+          $py = @'
+          import os, re, subprocess
+
+          bump = (os.environ.get("BUMP_LEVEL") or "patch").strip().lower()
+          tags_raw = subprocess.check_output(
+              ["git", "tag", "-l", "desktop-v*"],
+              text=True,
+          ).splitlines()
+
+          parsed = []
+          for t in tags_raw:
+              m = re.fullmatch(r"desktop-v(\d+)\.(\d+)\.(\d+)", t.strip())
+              if m:
+                  parsed.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
+
+          if not parsed:
+              major, minor, patch = 1, 0, 0
+          else:
+              major, minor, patch = max(parsed)
+              if bump == "major":
+                  major, minor, patch = major + 1, 0, 0
+              elif bump == "minor":
+                  minor, patch = minor + 1, 0
+              else:
+                  patch += 1
+
+          version = f"{major}.{minor}.{patch}"
+          tag = f"desktop-v{version}"
+          commit_msg = subprocess.check_output(
+              ["git", "log", "-1", "--pretty=%s"],
+              text=True,
+              encoding="utf-8",
+              errors="replace",
+          ).strip()
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"notes={commit_msg}\n")
+
+          print(f"Resolved next release: version={version}, tag={tag}")
+          '@
+          uv run --no-project python -c $py
+
+      - name: Stamp version into desktop-agent package
+        env:
+          NEXT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $py = @'
+          import os, pathlib, re
+
+          ver = os.environ["NEXT_VERSION"].strip()
+          init_file = pathlib.Path("desktop-agent/chief_agent/__init__.py")
+          init_file.write_text(f'__version__ = "{ver}"\n', encoding="utf-8")
+
+          pyproject = pathlib.Path("desktop-agent/pyproject.toml")
+          content = pyproject.read_text(encoding="utf-8")
+          content = re.sub(
+              r'^version\s*=\s*"[^"]+"',
+              f'version = "{ver}"',
+              content,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          pyproject.write_text(content, encoding="utf-8")
+          print(f"Stamped desktop-agent version: {ver}")
+          '@
+          uv run --no-project python -c $py
+
+      - name: Build chief-agent.exe with PyInstaller
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\desktop-agent\build_exe.ps1
+
+      - name: Generate SHA-256 checksum and latest.json metadata
+        env:
+          NEXT_VERSION: ${{ steps.version.outputs.version }}
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_NOTES: ${{ steps.version.outputs.notes }}
+        run: |
+          $py = @'
+          import datetime, hashlib, json, os, pathlib
+
+          exe = pathlib.Path("desktop-agent/dist/chief-agent.exe")
+          assert exe.exists(), f"Missing built exe: {exe}"
+
+          h = hashlib.sha256()
+          with exe.open("rb") as f:
+              for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                  h.update(chunk)
+
+          meta = {
+              "version": os.environ["NEXT_VERSION"].strip(),
+              "tag": os.environ["NEXT_TAG"].strip(),
+              "filename": exe.name,
+              "sha256": h.hexdigest(),
+              "size_bytes": exe.stat().st_size,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": os.environ.get("RELEASE_NOTES", "").strip(),
+          }
+          meta_path = exe.parent / "latest.json"
+          meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(meta, ensure_ascii=False, indent=2))
+          '@
+          uv run --no-project python -c $py
+
+      - name: Create GitHub Release and upload chief-agent.exe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_VERSION: ${{ steps.version.outputs.version }}
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_NOTES: ${{ steps.version.outputs.notes }}
+        run: |
+          $body = @"
+          AI 首席幕僚跨设备桌面守护端 **v$env:NEXT_VERSION**
+
+          - 更新说明：$env:RELEASE_NOTES
+          - 自动构建产物：`chief-agent.exe`（Windows 单文件托盘版）
+          - 校验元数据：`latest.json`（含版本号与 SHA-256）
+          "@
+          gh release create "$env:NEXT_TAG" `
+            "desktop-agent/dist/chief-agent.exe" `
+            "desktop-agent/dist/latest.json" `
+            --target "${{ github.sha }}" `
+            --title "Chief Desktop Agent v$env:NEXT_VERSION" `
+            --notes "$body"
