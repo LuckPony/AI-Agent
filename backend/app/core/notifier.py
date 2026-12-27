@@ -117,8 +117,8 @@ class SMTPEmailNotifier:
         target_user: str | None = None,
     ) -> bool:
         _ = (event_type, payload)
-        # 仅在未指定租户或目标为管理员本人时走服务端全局 SMTP
-        if target_user and target_user != settings.admin_username:
+        # 仅在明确指定目标为管理员本人时走服务端全局 SMTP（fail-closed）
+        if not target_user or target_user != settings.admin_username:
             return False
         if not (settings.smtp_host and settings.smtp_to):
             return False

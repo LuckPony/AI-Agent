@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import ipaddress
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 import jwt
@@ -15,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.logging import get_logger
-from app.core.security import get_current_user, hash_password
+from app.core.security import get_current_user
 from app.models.user import User, UserIntegration
 from app.repositories.user_repo import (
     IntegrationRepository,
@@ -37,6 +39,89 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/settings", tags=["settings-phase-a"])
 
 
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _validate_safe_outbound_url(
+    raw_url: str,
+    *,
+    require_https: bool,
+    allow_tailscale: bool,
+    allow_loopback: bool = False,
+) -> None:
+    """校验用户配置的外呼 URL，防止 SSRF 探测云元数据或内网本地服务。"""
+    parsed = urlparse(raw_url.strip())
+    scheme = (parsed.scheme or "").lower()
+    if require_https:
+        if scheme != "https":
+            raise HTTPException(status_code=400, detail="Webhook 地址必须使用 https:// 协议。")
+    elif scheme not in {"http", "https"}:
+        raise HTTPException(status_code=400, detail="服务地址仅支持 http:// 或 https:// 协议。")
+
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise HTTPException(status_code=400, detail="服务地址缺少合法主机名。")
+    if host in {"localhost", "0.0.0.0", "::1"} or host.endswith(".local"):
+        if not allow_loopback:
+            raise HTTPException(status_code=400, detail="出于安全限制，不允许配置本机回环地址。")
+        return
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+
+    # 始终禁止访问云元数据链路本地地址 169.254.0.0/16 / fe80::/10
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        raise HTTPException(status_code=400, detail="出于安全限制，不允许配置该保留网段地址。")
+    if ip.is_loopback and not allow_loopback:
+        raise HTTPException(status_code=400, detail="出于安全限制，不允许配置本机回环 IP。")
+    if ip.is_private:
+        in_tailscale = isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network(
+            "100.64.0.0/10"
+        )
+        if not (allow_tailscale and in_tailscale) and not allow_loopback:
+            raise HTTPException(
+                status_code=400,
+                detail="出于安全限制，不允许配置内网私有 IP 地址。",
+            )
+
+
+def _validate_integration_payload(
+    provider: IntegrationProviderEnum,
+    config_json: dict[str, Any],
+    secret: str | None,
+    is_admin: bool,
+) -> None:
+    if provider == IntegrationProviderEnum.FEISHU:
+        for candidate in (secret, config_json.get("webhook_url")):
+            if isinstance(candidate, str) and candidate.strip():
+                _validate_safe_outbound_url(
+                    candidate,
+                    require_https=True,
+                    allow_tailscale=False,
+                    allow_loopback=False,
+                )
+    elif provider == IntegrationProviderEnum.DEVICE_PROBE:
+        mcp_url = config_json.get("mcp_url")
+        if isinstance(mcp_url, str) and mcp_url.strip():
+            _validate_safe_outbound_url(
+                mcp_url,
+                require_https=False,
+                allow_tailscale=True,
+                allow_loopback=is_admin,
+            )
+    elif provider == IntegrationProviderEnum.GITHUB:
+        repo = config_json.get("repo")
+        if isinstance(repo, str) and repo.strip():
+            cleaned = repo.strip()
+            if ".." in cleaned or not _GITHUB_REPO_RE.fullmatch(cleaned):
+                raise HTTPException(
+                    status_code=400,
+                    detail="GitHub 仓库格式不合法，应为 owner/repo（如 octocat/hello-world）。",
+                )
+
+
 async def _get_or_provision_user(session: AsyncSession, username: str) -> User:
     repo = UserRepository(session)
     user = await repo.get_by_username(username)
@@ -44,10 +129,9 @@ async def _get_or_provision_user(session: AsyncSession, username: str) -> User:
         return user
     if username == settings.admin_username:
         return await repo.ensure_admin_user()
-    return await repo.create_user(
-        username=username,
-        password_hash=hash_password(settings.admin_password),
-        display_name=username,
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="当前账号不存在或已失效，请重新登录。",
     )
 
 
@@ -184,6 +268,12 @@ async def upsert_user_integration(
 ) -> IntegrationRead:
     """Write-Only 加密写入租户私有集成配置（AES-256-GCM 绑定 user_id:provider AAD）。"""
     user = await _get_or_provision_user(session, current_user)
+    _validate_integration_payload(
+        provider=provider,
+        config_json=payload.config,
+        secret=payload.secret,
+        is_admin=(user.username == settings.admin_username or user.role == "admin"),
+    )
     repo = IntegrationRepository(session)
     record = await repo.upsert_integration(
         user_id=user.id,

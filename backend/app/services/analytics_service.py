@@ -524,6 +524,7 @@ async def generate_weekly_report(
     seen_titles = {item["title"] for item in evidence_items}
     mcp_calls: list[dict[str, Any]] = []
 
+    is_admin = owner_username == settings.admin_username
     try:
         if await has_user_github_binding(owner_username):
             gh_data, gh_trace = await mcp_client.fetch_github_commits(
@@ -537,7 +538,7 @@ async def generate_weekly_report(
                 if title and title not in seen_titles:
                     seen_titles.add(title)
                     evidence_items.append({"source": "github", "title": title})
-        else:
+        elif is_admin:
             git_data, git_trace = await mcp_client.scan_local_git_commits(since_days=7, max_items=10)
             mcp_calls.append(git_trace)
             for item in git_data.get("items") or []:
@@ -548,16 +549,17 @@ async def generate_weekly_report(
     except Exception as exc:
         logger.warning("weekly_report_git_scan_skipped", error=str(exc))
 
-    try:
-        doc_data, doc_trace = await mcp_client.scan_local_docs(since_days=7, max_items=8)
-        mcp_calls.append(doc_trace)
-        for item in doc_data.get("items") or []:
-            title = str(item.get("title") or "").strip()
-            if title and title not in seen_titles:
-                seen_titles.add(title)
-                evidence_items.append({"source": "local_file", "title": title})
-    except Exception as exc:
-        logger.warning("weekly_report_doc_scan_skipped", error=str(exc))
+    if is_admin:
+        try:
+            doc_data, doc_trace = await mcp_client.scan_local_docs(since_days=7, max_items=8)
+            mcp_calls.append(doc_trace)
+            for item in doc_data.get("items") or []:
+                title = str(item.get("title") or "").strip()
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    evidence_items.append({"source": "local_file", "title": title})
+        except Exception as exc:
+            logger.warning("weekly_report_doc_scan_skipped", error=str(exc))
 
     analytics = await build_weekly_analytics(week_offset=week_offset, owner_username=owner_username)
     overloaded_days = [d for d in analytics.days if d.status == "overloaded"]

@@ -164,10 +164,19 @@ class DeviceRelayManager:
 
         if msg_type == "rpc_response":
             req_id = str(message.get("request_id") or "")
-            entry = self._pending_rpcs.pop(req_id, None)
+            entry = self._pending_rpcs.get(req_id)
             if entry is None:
                 return
-            _, fut = entry
+            expected_device_id, fut = entry
+            if expected_device_id != device_id:
+                logger.warning(
+                    "device_rpc_response_mismatch",
+                    req_id=req_id,
+                    expected_device_id=expected_device_id,
+                    actual_device_id=device_id,
+                )
+                return
+            self._pending_rpcs.pop(req_id, None)
             if not fut.done():
                 fut.set_result(
                     {

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
@@ -49,9 +50,13 @@ async def fetch_workspace_evidence(
     notes: list[str] = []
     raw_items: list[dict[str, Any]] = []
 
-    docs_res, docs_trace = await mcp_client.scan_local_docs(since_days=since_days, max_items=10)
-    mcp_calls.append(docs_trace)
-    raw_items.extend(docs_res.get("items") or [])
+    is_admin = current_user == settings.admin_username
+
+    # 宿主机本地文档与本地 Git 仅对管理员可见，绝不跨租户泄露给普通用户
+    if is_admin:
+        docs_res, docs_trace = await mcp_client.scan_local_docs(since_days=since_days, max_items=10)
+        mcp_calls.append(docs_trace)
+        raw_items.extend(docs_res.get("items") or [])
 
     gh_creds = await resolve_user_github_credentials(current_user, requested_repo=repo)
     if gh_creds.get("configured"):
@@ -65,7 +70,7 @@ async def fetch_workspace_evidence(
         raw_items.extend(gh_res.get("items") or [])
         if gh_res.get("note"):
             notes.append(str(gh_res["note"]))
-    else:
+    elif is_admin:
         git_res, git_trace = await mcp_client.scan_local_git_commits(
             since_days=since_days, max_items=15
         )

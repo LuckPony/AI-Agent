@@ -4,6 +4,7 @@ import secrets
 import string
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.captcha import (
@@ -93,12 +94,19 @@ async def register(
 
     display_name = payload.display_name.strip() or _generate_default_display_name()
     # 公共注册入口严格固定为普通用户角色，绝不提权为管理员
-    user = await repo.create_user(
-        username=email,
-        password_hash=hash_password(payload.password),
-        display_name=display_name,
-        role="user",
-    )
+    try:
+        user = await repo.create_user(
+            username=email,
+            password_hash=hash_password(payload.password),
+            display_name=display_name,
+            role="user",
+        )
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该邮箱已被注册，请直接登录或更换邮箱。",
+        ) from exc
     token, expires_in = create_access_token(subject=user.username, role=user.role)
     return TokenResponse(
         access_token=token,
