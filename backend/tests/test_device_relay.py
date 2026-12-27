@@ -242,3 +242,112 @@ async def test_device_file_mutation_forces_langgraph_approval_interrupt(
     )
     assert executed_tools == ["trash_file"]
     assert "回收区" in resumed["reply_text"]
+
+
+@pytest.mark.asyncio
+async def test_desktop_release_download_and_self_update_isolation(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from app.api.routes import device as device_route
+    from app.services.desktop_release_service import DesktopReleaseInfo, is_newer_version
+
+    assert is_newer_version("1.0.2", "1.0.1") is True
+    assert is_newer_version("1.0.1", "1.0.1") is False
+    assert is_newer_version("1.0.0", "1.0.1") is False
+
+    fake_exe = tmp_path / "chief-agent.exe"
+    fake_exe.write_bytes(b"MZ" + b"\x00" * 2048)
+
+    fake_release = DesktopReleaseInfo(
+        available=True,
+        version="1.2.3",
+        tag="desktop-v1.2.3",
+        filename="chief-agent.exe",
+        size_bytes=fake_exe.stat().st_size,
+        sha256="abc123",
+        published_at="2026-12-27T12:00:00Z",
+        notes="新增一键自更新",
+        source="local",
+        local_path=str(fake_exe),
+    )
+
+    async def fake_get_latest(*, force_refresh: bool = False) -> DesktopReleaseInfo:
+        _ = force_refresh
+        return fake_release
+
+    async def fake_ensure_cached(_info: DesktopReleaseInfo):
+        return fake_exe
+
+    monkeypatch.setattr(device_route, "get_latest_desktop_release", fake_get_latest)
+    monkeypatch.setattr(device_route, "ensure_cached_release_exe", fake_ensure_cached)
+
+    _user_a, headers_a = _make_user_headers("upd_a")
+    _user_b, headers_b = _make_user_headers("upd_b")
+
+    # 1. 拉取最新版本元数据
+    latest_resp = await client.get("/api/devices/agent/latest", headers=headers_a)
+    assert latest_resp.status_code == 200
+    assert latest_resp.json()["version"] == "1.2.3"
+
+    # 2. 同源直链下载（无需跳转，带 attachment header）
+    dl_resp = await client.get("/api/devices/agent/download")
+    assert dl_resp.status_code == 200
+    assert "attachment" in dl_resp.headers.get("content-disposition", "")
+    assert dl_resp.headers.get("x-agent-version") == "1.2.3"
+    assert dl_resp.content.startswith(b"MZ")
+
+    # 3. 配对 A 的设备并模拟旧版 v1.0.0 上线 -> A 推送更新成功，B 推送返回 404
+    init_resp = await client.post(
+        "/api/devices/pair/init",
+        json={"device_name": "测试更新机", "hostname": "WIN-UPD", "os_info": "Windows 11"},
+    )
+    code = init_resp.json()["code"]
+    approve_resp = await client.post(
+        "/api/devices/pair/approve",
+        json={"code": code},
+        headers=headers_a,
+    )
+    dev_id = approve_resp.json()["device_id"]
+
+    relay = DeviceRelayManager()
+
+    async def responder(req: dict[str, Any]) -> None:
+        assert req["tool"] == "self_update"
+        assert req["args"]["version"] == "1.2.3"
+        relay.handle_incoming_message(
+            dev_id,
+            {
+                "type": "rpc_response",
+                "request_id": req["request_id"],
+                "ok": True,
+                "data": {"updated": True, "restarting": True, "message": "即将重启安装 v1.2.3"},
+            },
+        )
+
+    fake_ws = _FakeWebSocket(responder)
+    await relay.register_connection(
+        device_id=dev_id,
+        owner_username=approve_resp.json()["owner_username"],
+        device_name="测试更新机",
+        websocket=fake_ws,  # type: ignore[arg-type]
+        agent_version="1.0.0",
+    )
+    monkeypatch.setattr(device_route, "device_relay", relay)
+
+    # B 越权触发 A 的设备更新 -> 404
+    bad_upd = await client.post(f"/api/devices/{dev_id}/update", headers=headers_b)
+    assert bad_upd.status_code == 404
+
+    # A 查列表能看到当前上报版本 1.0.0
+    list_a = await client.get("/api/devices", headers=headers_a)
+    assert list_a.status_code == 200
+    assert list_a.json()["devices"][0]["agent_version"] == "1.0.0"
+
+    # A 触发一键自更新 -> 成功
+    ok_upd = await client.post(f"/api/devices/{dev_id}/update", headers=headers_a)
+    assert ok_upd.status_code == 200
+    assert ok_upd.json()["ok"] is True
+    assert ok_upd.json()["restarting"] is True
+    assert ok_upd.json()["target_version"] == "1.2.3"
