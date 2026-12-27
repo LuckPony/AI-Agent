@@ -64,11 +64,19 @@ class DesktopAgentRuntime:
         if self._loop and self._reconnect_event:
             self._loop.call_soon_threadsafe(self._reconnect_event.set)
 
-    def trigger_pairing(self) -> None:
+    def trigger_pairing(self, *, reset_existing: bool = True) -> None:
         if self._loop:
-            self._loop.call_soon_threadsafe(self._schedule_pairing)
+            self._loop.call_soon_threadsafe(self._schedule_pairing, reset_existing)
 
-    def _schedule_pairing(self) -> None:
+    def _schedule_pairing(self, reset_existing: bool = False) -> None:
+        if reset_existing and self.config.is_paired:
+            # 切换/重绑账号时立即切断旧账号的长连接，避免旧账号在配对窗口期继续下发 RPC
+            self.config.device_id = ""
+            self.config.device_token = ""
+            self.config.owner_username = ""
+            self.config.save()
+            if self._reconnect_event:
+                self._reconnect_event.set()
         if self._pairing_task and not self._pairing_task.done():
             self._pairing_task.cancel()
         self._pairing_task = asyncio.create_task(self._pair_flow())
@@ -111,7 +119,9 @@ class DesktopAgentRuntime:
                 init_data = init_resp.json()
                 code = str(init_data["code"])
                 poll_secret = str(init_data["poll_secret"])
-                verify_url = str(init_data["verify_url"])
+                verify_url = str(init_data["verify_url"]).strip()
+                if not (verify_url.startswith("https://") or verify_url.startswith("http://")):
+                    raise RuntimeError("服务器返回的配对链接协议不安全，已拦截打开。")
 
                 self._emit_status("pairing", f"等待确认配对码：{code}")
                 self._emit_notify(
@@ -148,6 +158,8 @@ class DesktopAgentRuntime:
                     if pstatus in {"expired", "claimed"}:
                         self._emit_status("unbound", "配对码已过期，请右键托盘重新绑定")
                         return
+
+                self._emit_status("unbound", "配对等待超时，请右键托盘重新绑定")
         except asyncio.CancelledError:
             return
         except Exception as exc:
@@ -232,17 +244,20 @@ class DesktopAgentRuntime:
                     )
 
                     async def heartbeat_sender() -> None:
-                        while not self._stop_event.is_set() and not self._reconnect_event.is_set():
-                            await asyncio.sleep(25.0)
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "heartbeat",
-                                        "allowed_dirs": self.config.allowed_dirs,
-                                    },
-                                    ensure_ascii=False,
+                        try:
+                            while not self._stop_event.is_set() and not self._reconnect_event.is_set():
+                                await asyncio.sleep(25.0)
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "type": "heartbeat",
+                                            "allowed_dirs": self.config.allowed_dirs,
+                                        },
+                                        ensure_ascii=False,
+                                    )
                                 )
-                            )
+                        except (asyncio.CancelledError, websockets.ConnectionClosed, Exception):
+                            return
 
                     hb_task = asyncio.create_task(heartbeat_sender())
                     try:
@@ -256,20 +271,41 @@ class DesktopAgentRuntime:
                                 asyncio.create_task(self._handle_rpc(ws, msg))
                     finally:
                         hb_task.cancel()
+                        await asyncio.gather(hb_task, return_exceptions=True)
+
+                if self._reconnect_event.is_set() and not self._stop_event.is_set():
+                    backoff = 2
+                    continue
             except websockets.ConnectionClosed as exc:
-                if exc.code == 4003:
+                if exc.code in {4001, 4003}:
                     self.config.device_id = ""
                     self.config.device_token = ""
+                    self.config.owner_username = ""
                     self.config.save()
-                    self._emit_status("revoked", "设备已被手机端解绑，请重新绑定")
-                    self._emit_notify("设备已解绑", "该电脑已被账号解绑，如需继续使用请右键托盘重新绑定。")
+                    self._emit_status("revoked", "设备凭证已失效或被解绑，请重新绑定")
+                    self._emit_notify("设备已解绑", "该电脑凭证已失效或被账号解绑，如需继续使用请右键托盘重新绑定。")
                     continue
                 self._emit_status("connecting", f"连接断开，{backoff} 秒后自动重连...")
             except Exception as exc:
                 self._emit_status("connecting", f"重连中（{str(exc)[:40]}）...")
 
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=float(backoff))
-            except TimeoutError:
-                pass
-            backoff = min(backoff * 2, 20)
+            if self._stop_event.is_set():
+                break
+            if self._reconnect_event.is_set():
+                backoff = 2
+                continue
+
+            stop_wait = asyncio.create_task(self._stop_event.wait())
+            reconn_wait = asyncio.create_task(self._reconnect_event.wait())
+            done, pending = await asyncio.wait(
+                {stop_wait, reconn_wait},
+                timeout=float(backoff),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for p in pending:
+                p.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if reconn_wait in done:
+                backoff = 2
+            else:
+                backoff = min(backoff * 2, 20)

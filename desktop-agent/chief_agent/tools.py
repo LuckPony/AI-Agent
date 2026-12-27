@@ -219,6 +219,27 @@ def _tool_get_system_status(cfg: AgentConfig) -> dict[str, Any]:
     }
 
 
+def _decode_text_bytes(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
+def _read_tail_text(target: Path, max_bytes: int = 256 * 1024) -> str:
+    """从文件末尾有界读取，避免多 GB 日志 OOM，并兼容 Windows GBK 编码。"""
+    with target.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        offset = max(0, size - max_bytes)
+        f.seek(offset)
+        raw = f.read(max_bytes)
+    text = _decode_text_bytes(raw)
+    if offset > 0 and "\n" in text:
+        text = text.split("\n", 1)[1]
+    return text
+
+
 def _tool_tail_log(args: dict[str, Any], cfg: AgentConfig) -> dict[str, Any]:
     raw_target = str(args.get("path_or_alias") or args.get("path") or "").strip()
     tail_lines = max(5, min(int(args.get("tail_lines") or 40), 120))
@@ -228,15 +249,30 @@ def _tool_tail_log(args: dict[str, Any], cfg: AgentConfig) -> dict[str, Any]:
     try:
         target, _ = resolve_allowed_path(raw_target, cfg.allowed_dirs, must_exist=True)
     except FileNotFoundError:
-        # 若只传了日志关键词（如 train），在已授权目录中模糊查找最近修改的 .log 文件
+        # 若只传了日志关键词（如 train），在已授权目录中模糊查找最近修改的 .log 文件（严防符号链接逃逸）
         matched: list[Path] = []
         for root_str in cfg.allowed_dirs:
             root = Path(root_str).expanduser().resolve(strict=False)
             if not root.exists():
                 continue
             for p in root.rglob("*.log"):
-                if raw_target.lower() in p.name.lower() and TRASH_DIR_NAME not in p.parts:
-                    matched.append(p)
+                if raw_target.lower() not in p.name.lower():
+                    continue
+                if any(part.lower() == TRASH_DIR_NAME.lower() for part in p.parts):
+                    continue
+                try:
+                    resolved = p.resolve(strict=True)
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(root):
+                    continue
+                try:
+                    checked, _ = resolve_allowed_path(
+                        str(resolved), cfg.allowed_dirs, must_exist=True
+                    )
+                    matched.append(checked)
+                except Exception:
+                    continue
         if not matched:
             raise
         matched.sort(key=lambda x: x.stat().st_mtime, reverse=True)
@@ -245,7 +281,7 @@ def _tool_tail_log(args: dict[str, Any], cfg: AgentConfig) -> dict[str, Any]:
     if not target.is_file():
         raise ValueError(f"目标不是文件：{target.name}")
 
-    lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = _read_tail_text(target).splitlines()
     tail = lines[-tail_lines:]
     has_error, error_summary = _analyze_log_errors(tail)
     joined = "\n".join(tail)
@@ -293,7 +329,10 @@ def _tool_launch_app(
         exe = _find_vscode()
         if exe is None:
             return {"app": app_name, "launched": False, "message": "未找到 VS Code 客户端。"}
-        subprocess.Popen([str(exe)], shell=False)
+        if os.name == "nt" and exe.suffix.lower() in {".cmd", ".bat"}:
+            subprocess.Popen(["cmd.exe", "/c", str(exe)], shell=False)
+        else:
+            subprocess.Popen([str(exe)], shell=False)
         msg = f"已安全打开 VS Code（原因：{reason}）。"
         if notify:
             notify("AI 首席幕僚 · 远程操作提醒", msg)
@@ -329,7 +368,7 @@ def _tool_list_dir(args: dict[str, Any], cfg: AgentConfig) -> dict[str, Any]:
 
     entries: list[dict[str, Any]] = []
     for child in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-        if child.name == TRASH_DIR_NAME:
+        if child.name.lower() == TRASH_DIR_NAME.lower():
             continue
         try:
             st = child.stat()
@@ -396,6 +435,8 @@ def _tool_write_file(
     backup_path = ""
     if target.exists() and target.is_file():
         bak = target.with_name(f"{target.name}.bak")
+        if bak.is_symlink():
+            raise SandboxPolicyError("安全沙箱拦截：备份目标路径为符号链接，拒绝写入。")
         shutil.copy2(target, bak)
         backup_path = str(bak)
 
@@ -428,10 +469,17 @@ def _tool_move_file(
 
     src, src_root = resolve_allowed_path(src_raw, cfg.allowed_dirs, must_exist=True)
     dst, dst_root = resolve_allowed_path(dst_raw, cfg.allowed_dirs, must_exist=False)
+    if not src.is_file():
+        raise SandboxPolicyError("安全沙箱限制：仅支持移动或重命名单个文件，禁止移动整个目录。")
     validate_write_target(src, src_root)
     validate_write_target(dst, dst_root)
 
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() and dst.is_file():
+        bak = dst.with_name(f"{dst.name}.bak")
+        if bak.is_symlink():
+            raise SandboxPolicyError("安全沙箱拦截：目标备份路径为符号链接，拒绝覆盖。")
+        shutil.copy2(dst, bak)
     shutil.move(str(src), str(dst))
     if notify:
         notify("AI 首席幕僚 · 文件已移动", f"{src.name} → {dst.name}")
@@ -454,7 +502,8 @@ def _tool_trash_file(
     trash_root = root / TRASH_DIR_NAME
     trash_root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(CST).strftime("%Y%m%d_%H%M%S")
-    trashed = trash_root / f"{stamp}_{target.name}"
+    suffix_hex = os.urandom(2).hex()
+    trashed = trash_root / f"{stamp}_{suffix_hex}_{target.name}"
     shutil.move(str(target), str(trashed))
 
     if notify:

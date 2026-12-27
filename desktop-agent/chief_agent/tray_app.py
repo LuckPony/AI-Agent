@@ -48,6 +48,7 @@ class ChiefTrayApp:
             on_status=self._handle_status_change,
             on_notify=self._handle_notify,
         )
+        self._icon_lock = threading.RLock()
         self.icon = pystray.Icon(
             "chief_desktop_agent",
             icon=_create_status_icon("unbound"),
@@ -55,20 +56,30 @@ class ChiefTrayApp:
             menu=self._build_menu(),
         )
 
+    def _refresh_menu(self) -> None:
+        with self._icon_lock:
+            self.icon.menu = self._build_menu()
+            try:
+                self.icon.update_menu()
+            except Exception:
+                pass
+
     def _handle_status_change(self, status: str, detail: str) -> None:
-        self.icon.icon = _create_status_icon(status)
-        self.icon.title = f"AI 首席幕僚 - {detail[:55]}"
-        self.icon.menu = self._build_menu()
-        try:
-            self.icon.update_menu()
-        except Exception:
-            pass
+        with self._icon_lock:
+            self.icon.icon = _create_status_icon(status)
+            self.icon.title = f"AI 首席幕僚 - {detail[:55]}"
+            self.icon.menu = self._build_menu()
+            try:
+                self.icon.update_menu()
+            except Exception:
+                pass
 
     def _handle_notify(self, title: str, message: str) -> None:
-        try:
-            self.icon.notify(message, title)
-        except Exception:
-            pass
+        with self._icon_lock:
+            try:
+                self.icon.notify(message, title)
+            except Exception:
+                pass
 
     def _run_tk_dialog(self, fn):
         with _tk_lock:
@@ -83,59 +94,74 @@ class ChiefTrayApp:
     def _on_pair(self, _icon, _item) -> None:
         self.runtime.trigger_pairing()
 
+    def _run_async_dialog(self, fn) -> None:
+        threading.Thread(target=fn, daemon=True).start()
+
     def _on_add_dir(self, _icon, _item) -> None:
-        selected = self._run_tk_dialog(
-            lambda _r: filedialog.askdirectory(title="选择允许 AI 首席幕僚访问的文件夹（沙箱目录）")
-        )
-        if not selected:
-            return
-        norm = os.path.normpath(str(selected))
-        if norm not in self.config.allowed_dirs:
-            self.config.allowed_dirs.append(norm)
-            self.config.save()
-            self._handle_notify("授权文件夹已添加", f"AI 现在可在安全沙箱内访问：{norm}")
-            self.icon.menu = self._build_menu()
-            self.icon.update_menu()
-            self.runtime.trigger_reconnect()
+        def _worker() -> None:
+            selected = self._run_tk_dialog(
+                lambda _r: filedialog.askdirectory(
+                    title="选择允许 AI 首席幕僚访问的文件夹（沙箱目录）"
+                )
+            )
+            if not selected:
+                return
+            norm = os.path.normpath(str(selected))
+            if norm not in self.config.allowed_dirs:
+                self.config.allowed_dirs.append(norm)
+                self.config.save()
+                self._handle_notify("授权文件夹已添加", f"AI 现在可在安全沙箱内访问：{norm}")
+                self._refresh_menu()
+                self.runtime.trigger_reconnect()
+
+        self._run_async_dialog(_worker)
 
     def _on_view_dirs(self, _icon, _item) -> None:
-        dirs_text = (
-            "\n".join(f"• {d}" for d in self.config.allowed_dirs)
-            if self.config.allowed_dirs
-            else "（尚未添加任何文件夹，AI 目前仅可查看硬件状态与唤起白名单应用）"
-        )
-        self._run_tk_dialog(
-            lambda _r: messagebox.showinfo(
-                "已授权沙箱文件夹",
-                f"当前允许 AI 访问的文件夹：\n\n{dirs_text}\n\n"
-                "安全边界：AI 无法越界访问其他目录，也无法写入可执行脚本，删除文件仅移入 .chief_trash。",
+        def _worker() -> None:
+            dirs_text = (
+                "\n".join(f"• {d}" for d in self.config.allowed_dirs)
+                if self.config.allowed_dirs
+                else "（尚未添加任何文件夹，AI 目前仅可查看硬件状态与唤起白名单应用）"
             )
-        )
+            self._run_tk_dialog(
+                lambda _r: messagebox.showinfo(
+                    "已授权沙箱文件夹",
+                    f"当前允许 AI 访问的文件夹：\n\n{dirs_text}\n\n"
+                    "安全边界：AI 无法越界访问其他目录，也无法写入可执行脚本，删除文件仅移入 .chief_trash。",
+                )
+            )
+
+        self._run_async_dialog(_worker)
 
     def _on_clear_dirs(self, _icon, _item) -> None:
-        confirmed = self._run_tk_dialog(
-            lambda _r: messagebox.askyesno("清空授权目录", "确定移除全部已授权文件夹吗？")
-        )
-        if confirmed:
-            self.config.allowed_dirs = []
-            self.config.save()
-            self.icon.menu = self._build_menu()
-            self.icon.update_menu()
-            self.runtime.trigger_reconnect()
+        def _worker() -> None:
+            confirmed = self._run_tk_dialog(
+                lambda _r: messagebox.askyesno("清空授权目录", "确定移除全部已授权文件夹吗？")
+            )
+            if confirmed:
+                self.config.allowed_dirs = []
+                self.config.save()
+                self._refresh_menu()
+                self.runtime.trigger_reconnect()
+
+        self._run_async_dialog(_worker)
 
     def _on_set_server(self, _icon, _item) -> None:
-        new_url = self._run_tk_dialog(
-            lambda _r: simpledialog.askstring(
-                "云端服务器地址",
-                "请输入 AI 首席幕僚服务器地址（线上默认 https://assistance.mianba.vip）：",
-                initialvalue=self.config.normalized_server_url(),
+        def _worker() -> None:
+            new_url = self._run_tk_dialog(
+                lambda _r: simpledialog.askstring(
+                    "云端服务器地址",
+                    "请输入 AI 首席幕僚服务器地址（线上默认 https://assistance.mianba.vip）：",
+                    initialvalue=self.config.normalized_server_url(),
+                )
             )
-        )
-        if new_url and new_url.strip():
-            self.config.server_url = new_url.strip().rstrip("/")
-            self.config.save()
-            self._handle_notify("服务器地址已更新", self.config.server_url)
-            self.runtime.trigger_reconnect()
+            if new_url and new_url.strip():
+                self.config.server_url = new_url.strip().rstrip("/")
+                self.config.save()
+                self._handle_notify("服务器地址已更新", self.config.server_url)
+                self.runtime.trigger_reconnect()
+
+        self._run_async_dialog(_worker)
 
     def _on_open_audit(self, _icon, _item) -> None:
         log_path = get_audit_log_path()
@@ -151,8 +177,7 @@ class ChiefTrayApp:
         ok = set_autostart_enabled(target)
         if ok:
             self._handle_notify("开机自启", "已开启开机自动启动" if target else "已关闭开机自动启动")
-        self.icon.menu = self._build_menu()
-        self.icon.update_menu()
+        self._refresh_menu()
 
     def _on_quit(self, icon, _item) -> None:
         self.runtime.stop()

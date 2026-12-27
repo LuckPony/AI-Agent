@@ -1,3 +1,4 @@
+﻿[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 
 Push-Location $PSScriptRoot
@@ -19,7 +20,7 @@ try {
 
     $ExePath = Join-Path $PSScriptRoot "dist\chief-agent.exe"
     Write-Host ""
-    Write-Host "打包完成！可执行文件位置：$ExePath" -ForegroundColor Green
+    Write-Host "打包完成！可执行文件位置: ${ExePath}" -ForegroundColor Green
     Write-Host "本地调试可直接运行：uv run python main.py --server http://127.0.0.1:8000" -ForegroundColor Yellow
 }
 finally {
