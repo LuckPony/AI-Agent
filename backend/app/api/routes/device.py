@@ -1,60 +1,445 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
-from app.core.database import get_db
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal, get_db
 from app.core.security import get_current_user
+from app.repositories.device_repo import DeviceRepository
 from app.repositories.event_repo import EventRepository
+from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.schemas.device import (
     DeviceLaunchRequest,
     DeviceLaunchResponse,
     DeviceProbeResponse,
     EventProbeBindingRequest,
 )
+from app.schemas.device_relay import (
+    DeviceListResponse,
+    DeviceRenameRequest,
+    DeviceRpcRequest,
+    DeviceRpcResponse,
+    PairApproveRequest,
+    PairApproveResponse,
+    PairInfoResponse,
+    PairInitRequest,
+    PairInitResponse,
+    PairPollRequest,
+    PairPollResponse,
+    UserDeviceRead,
+)
 from app.schemas.event import EventRead
+from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
-from app.services.tenant_integrations import resolve_user_device_config
 
-router = APIRouter(prefix="/api", tags=["device-probe-v3c"])
+router = APIRouter(prefix="/api", tags=["device-relay-and-probe"])
+
+
+# ===================== 1. Tailscale 式 2 步设备配对 =====================
+
+
+@router.post("/devices/pair/init", response_model=PairInitResponse)
+async def init_device_pair(
+    payload: PairInitRequest,
+    session: AsyncSession = Depends(get_db),
+) -> PairInitResponse:
+    """电脑端客户端启动时调用：生成 6 位配对短码与网页一键确认链接（5 分钟有效）。"""
+    repo = DeviceRepository(session)
+    req, poll_secret = await repo.create_pair_request(
+        device_name=payload.device_name,
+        hostname=payload.hostname,
+        os_info=payload.os_info,
+        ttl_minutes=5,
+    )
+    base = settings.frontend_base_url.rstrip("/")
+    return PairInitResponse(
+        code=req.code,
+        poll_secret=poll_secret,
+        verify_url=f"{base}/pair?code={req.code}",
+        expires_at=req.expires_at,
+    )
+
+
+@router.get("/devices/pair/{code}", response_model=PairInfoResponse)
+async def get_device_pair_info(
+    code: str,
+    _current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> PairInfoResponse:
+    """用户在手机/浏览器打开 /pair?code=XXXX 时查询待绑定电脑的基本信息。"""
+    repo = DeviceRepository(session)
+    pair = await repo.get_pair_by_code(code)
+    if pair is None:
+        raise HTTPException(status_code=404, detail="未找到该配对码，请核对电脑端提示。")
+    return PairInfoResponse(
+        code=pair.code,
+        device_name=pair.device_name,
+        hostname=pair.hostname,
+        os_info=pair.os_info,
+        status=pair.status,
+        expires_at=pair.expires_at,
+    )
+
+
+@router.post("/devices/pair/approve", response_model=PairApproveResponse)
+async def approve_device_pair(
+    payload: PairApproveRequest,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> PairApproveResponse:
+    """已登录用户在网页/手机点「确认绑定这台电脑」后签发单设备独立令牌。"""
+    repo = DeviceRepository(session)
+    try:
+        device = await repo.approve_pair_request(
+            code=payload.code,
+            owner_username=current_user,
+            custom_device_name=payload.device_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return PairApproveResponse(
+        device_id=device.id,
+        device_name=device.device_name,
+        owner_username=current_user,
+    )
+
+
+@router.post("/devices/pair/poll", response_model=PairPollResponse)
+async def poll_device_pair(
+    payload: PairPollRequest,
+    session: AsyncSession = Depends(get_db),
+) -> PairPollResponse:
+    """电脑端轮询配对结果：用户同意后一次性领取独立 device_token（领走即焚）。"""
+    repo = DeviceRepository(session)
+    try:
+        pair_status, device, raw_token = await repo.poll_and_claim_pair(
+            code=payload.code,
+            poll_secret=payload.poll_secret,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if pair_status == "approved" and device is not None and raw_token is not None:
+        return PairPollResponse(
+            status="approved",
+            device_id=device.id,
+            device_name=device.device_name,
+            device_token=raw_token,
+            owner_username=device.owner_username,
+        )
+    return PairPollResponse(status=pair_status)
+
+
+# ===================== 2. 多设备列表 / 改名 / 吊销 / RPC =====================
+
+
+@router.get("/devices", response_model=DeviceListResponse)
+async def list_my_devices(
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> DeviceListResponse:
+    """查看当前用户绑定的全部电脑及其实时在线状态与本地白名单目录。"""
+    repo = DeviceRepository(session)
+    rows = await repo.list_devices(current_user)
+    items: list[UserDeviceRead] = []
+    for row in rows:
+        live = device_relay.get_session(str(row.id))
+        items.append(
+            UserDeviceRead(
+                id=row.id,
+                device_name=row.device_name,
+                hostname=row.hostname,
+                os_info=row.os_info,
+                is_online=live is not None,
+                capabilities=live.capabilities if live else list(row.capabilities_json or []),
+                allowed_dirs=live.allowed_dirs if live else list(row.allowed_dirs_json or []),
+                last_seen_at=live.last_heartbeat_at if live else row.last_seen_at,
+                created_at=row.created_at,
+            )
+        )
+    return DeviceListResponse(devices=items)
+
+
+@router.patch("/devices/{device_id}", response_model=UserDeviceRead)
+async def rename_my_device(
+    device_id: UUID,
+    payload: DeviceRenameRequest,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> UserDeviceRead:
+    repo = DeviceRepository(session)
+    updated = await repo.rename_device(
+        device_id,
+        owner_username=current_user,
+        device_name=payload.device_name,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="未找到该设备。")
+    device_relay.update_session_meta(str(updated.id), device_name=updated.device_name)
+    live = device_relay.get_session(str(updated.id))
+    return UserDeviceRead(
+        id=updated.id,
+        device_name=updated.device_name,
+        hostname=updated.hostname,
+        os_info=updated.os_info,
+        is_online=live is not None,
+        capabilities=live.capabilities if live else list(updated.capabilities_json or []),
+        allowed_dirs=live.allowed_dirs if live else list(updated.allowed_dirs_json or []),
+        last_seen_at=live.last_heartbeat_at if live else updated.last_seen_at,
+        created_at=updated.created_at,
+    )
+
+
+@router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_my_device(
+    device_id: UUID,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> None:
+    """一键吊销设备并立即踢断其 WebSocket 长连接。"""
+    repo = DeviceRepository(session)
+    revoked = await repo.revoke_device(device_id, owner_username=current_user)
+    if not revoked:
+        raise HTTPException(status_code=404, detail="未找到该设备。")
+    await device_relay.disconnect_device(str(device_id), reason="Device revoked by owner")
+
+
+@router.post("/devices/{device_id}/rpc", response_model=DeviceRpcResponse)
+async def call_my_device_rpc(
+    device_id: UUID,
+    payload: DeviceRpcRequest,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> DeviceRpcResponse:
+    """向当前用户指定的在线电脑下发白名单结构化 RPC 指令。"""
+    repo = DeviceRepository(session)
+    dev = await repo.get_device(device_id, owner_username=current_user)
+    if dev is None:
+        raise HTTPException(status_code=404, detail="未找到该设备或无访问权限。")
+
+    try:
+        res = await device_relay.invoke_rpc(
+            owner_username=current_user,
+            device_id=str(device_id),
+            tool=payload.tool.value,
+            args=payload.args,
+            timeout_seconds=payload.timeout_seconds,
+        )
+    except DeviceOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+
+    return DeviceRpcResponse(
+        device_id=UUID(str(res["device_id"])),
+        device_name=str(res["device_name"]),
+        tool=str(res["tool"]),
+        ok=bool(res["ok"]),
+        data=dict(res.get("data") or {}),
+        error=str(res["error"]) if res.get("error") else None,
+        duration_ms=float(res.get("duration_ms") or 0.0),
+    )
+
+
+# ===================== 3. 电脑端出站反向 WebSocket 长连接入口 =====================
+
+
+@router.websocket("/devices/ws")
+async def device_agent_websocket(websocket: WebSocket) -> None:
+    """电脑端守护程序主动外连入口：首帧完成 device_id + device_token 双向鉴权。"""
+    await websocket.accept()
+    device_id_str = ""
+    try:
+        auth_frame = await asyncio.wait_for(websocket.receive_json(), timeout=15.0)
+        if not isinstance(auth_frame, dict) or auth_frame.get("type") != "auth":
+            await websocket.close(code=4001, reason="Expected auth frame")
+            return
+
+        raw_id = str(auth_frame.get("device_id") or "").strip()
+        raw_token = str(auth_frame.get("device_token") or "").strip()
+        try:
+            parsed_id = UUID(raw_id)
+        except ValueError:
+            await websocket.close(code=4001, reason="Invalid device_id")
+            return
+
+        capabilities = [
+            str(x) for x in (auth_frame.get("capabilities") or []) if isinstance(x, str)
+        ]
+        allowed_dirs = [
+            str(x) for x in (auth_frame.get("allowed_dirs") or []) if isinstance(x, str)
+        ]
+        hostname = str(auth_frame.get("hostname") or "")
+        os_info = str(auth_frame.get("os_info") or "")
+
+        async with AsyncSessionLocal() as session:
+            repo = DeviceRepository(session)
+            device = await repo.authenticate_device(device_id=parsed_id, raw_token=raw_token)
+            if device is None:
+                await websocket.close(code=4003, reason="Invalid or revoked device token")
+                return
+            await repo.update_device_runtime(
+                device.id,
+                hostname=hostname or None,
+                os_info=os_info or None,
+                capabilities=capabilities,
+                allowed_dirs=allowed_dirs,
+            )
+            device_id_str = str(device.id)
+            owner_username = device.owner_username
+            device_name = device.device_name
+
+        await device_relay.register_connection(
+            device_id=device_id_str,
+            owner_username=owner_username,
+            device_name=device_name,
+            websocket=websocket,
+            capabilities=capabilities,
+            allowed_dirs=allowed_dirs,
+        )
+        await websocket.send_json(
+            {
+                "type": "auth_ok",
+                "device_id": device_id_str,
+                "device_name": device_name,
+                "owner_username": owner_username,
+            }
+        )
+
+        while True:
+            msg = await websocket.receive_json()
+            if not isinstance(msg, dict):
+                continue
+            msg_type = str(msg.get("type") or "")
+            if msg_type == "heartbeat":
+                device_relay.handle_incoming_message(device_id_str, msg)
+                new_dirs = msg.get("allowed_dirs")
+                if isinstance(new_dirs, list):
+                    async with AsyncSessionLocal() as session:
+                        await DeviceRepository(session).update_device_runtime(
+                            UUID(device_id_str),
+                            allowed_dirs=[str(x) for x in new_dirs],
+                        )
+                await websocket.send_json({"type": "heartbeat_ack"})
+            else:
+                device_relay.handle_incoming_message(device_id_str, msg)
+    except WebSocketDisconnect:
+        pass
+    except TimeoutError:
+        try:
+            await websocket.close(code=4008, reason="Auth timeout")
+        except Exception:
+            pass
+    except Exception:
+        try:
+            await websocket.close(code=1011, reason="Internal relay error")
+        except Exception:
+            pass
+    finally:
+        if device_id_str:
+            device_relay.unregister_connection(device_id_str, websocket)
+
+
+# ===================== 4. 兼容原有 /device/probe 与 /device/launch =====================
 
 
 @router.get("/device/probe", response_model=DeviceProbeResponse)
 async def probe_device(
     log_alias: str | None = Query(default=None, max_length=64),
     tail_lines: int = Query(default=40, ge=5, le=120),
+    device_id: UUID | None = Query(default=None),
+    session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> DeviceProbeResponse:
-    """经当前租户绑定的 device-probe-mcp 只读拉取 GPU/进程状态及可选注册别名的实验日志末尾。"""
-    dev_cfg = await resolve_user_device_config(current_user)
-    if not dev_cfg.get("configured"):
-        raise HTTPException(
-            status_code=400,
-            detail=str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
-        )
+    """优先经当前用户在线的 WSS 桌面端拉取状态与日志；无在线桌面端时回退原 device-probe-mcp。"""
+    online_session = device_relay.resolve_target_session(
+        owner_username=current_user,
+        device_id=str(device_id) if device_id else None,
+    )
+    if online_session is not None:
+        mcp_calls: list[dict[str, Any]] = []
+        try:
+            status_res = await device_relay.invoke_rpc(
+                owner_username=current_user,
+                device_id=online_session.device_id,
+                tool="get_system_status",
+                args={},
+            )
+            status_data = status_res.get("data") or {}
+            mcp_calls.append(
+                {
+                    "server": f"desktop-agent:{online_session.device_name}",
+                    "tool": "get_system_status",
+                    "transport": "wss-relay",
+                    "status": "ok" if status_res.get("ok") else f"error:{status_res.get('error')}",
+                    "duration_ms": status_res.get("duration_ms", 0.0),
+                }
+            )
+            log_tail = ""
+            has_error = False
+            error_summary = ""
+            if log_alias:
+                log_res = await device_relay.invoke_rpc(
+                    owner_username=current_user,
+                    device_id=online_session.device_id,
+                    tool="tail_log",
+                    args={"path_or_alias": log_alias, "tail_lines": tail_lines},
+                )
+                mcp_calls.append(
+                    {
+                        "server": f"desktop-agent:{online_session.device_name}",
+                        "tool": "tail_log",
+                        "transport": "wss-relay",
+                        "status": "ok" if log_res.get("ok") else f"error:{log_res.get('error')}",
+                        "duration_ms": log_res.get("duration_ms", 0.0),
+                    }
+                )
+                if log_res.get("ok"):
+                    ld = log_res.get("data") or {}
+                    log_tail = str(ld.get("log_tail") or "")
+                    has_error = bool(ld.get("has_error"))
+                    error_summary = str(ld.get("error_summary") or "")
+                else:
+                    error_summary = str(log_res.get("error") or "")
 
-    mcp_calls: list[dict[str, Any]] = []
-    status_data, status_trace = await mcp_client.probe_device_status(owner_username=current_user)
+            return DeviceProbeResponse(
+                gpu_summary=str(status_data.get("gpu_summary") or "未获取到显卡状态"),
+                active_processes=list(status_data.get("active_processes") or []),
+                log_alias=log_alias,
+                log_tail=log_tail,
+                has_error=has_error,
+                error_summary=error_summary,
+                registered_log_aliases=list(status_data.get("allowed_dirs") or []),
+                checked_at=get_now(),
+                mcp_calls=mcp_calls,
+            )
+        except (DeviceOfflineError, TimeoutError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    # 无在线 WSS 桌面端时兼容旧版 device-probe-mcp
+    mcp_calls = []
+    status_data, status_trace = await mcp_client.probe_device_status()
     mcp_calls.append(status_trace)
 
-    if str(status_trace.get("status", "")).startswith("error:") and not status_data.get(
-        "gpu_summary"
-    ):
-        target_label = str(dev_cfg.get("device_name") or dev_cfg.get("mcp_url"))
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"未能连上你的对端电脑（{target_label}），"
-                "请确认专网（Tailscale / 反向隧道）与 make mcp-device 服务在线。"
-            ),
-        )
+    user_default_alias = ""
+    user = await UserRepository(session).get_by_username(current_user)
+    if user is not None:
+        dev_int = await IntegrationRepository(session).get_by_provider(user.id, "device_probe")
+        if dev_int is not None and dev_int.is_enabled:
+            user_default_alias = str((dev_int.config_json or {}).get("default_log_alias") or "")
 
-    chosen_alias = (log_alias or str(dev_cfg.get("default_log_alias") or "")).strip() or None
+    fallback_alias = (
+        settings.device_default_log_alias if current_user == settings.admin_username else ""
+    )
+    chosen_alias = (log_alias or user_default_alias or fallback_alias).strip() or None
     log_tail = ""
     has_error = False
     error_summary = ""
@@ -63,10 +448,9 @@ async def probe_device(
         log_data, log_trace = await mcp_client.tail_experiment_log(
             log_alias=chosen_alias,
             tail_lines=tail_lines,
-            owner_username=current_user,
         )
         mcp_calls.append(log_trace)
-        if log_data and not log_data.get("error"):
+        if log_data:
             log_tail = str(log_data.get("log_tail") or "")
             has_error = bool(log_data.get("has_error"))
             error_summary = str(log_data.get("error_summary") or "")
@@ -95,23 +479,48 @@ async def probe_device(
 @router.post("/device/launch", response_model=DeviceLaunchResponse)
 async def launch_device_app(
     payload: DeviceLaunchRequest,
+    device_id: UUID | None = Query(default=None),
     current_user: str = Depends(get_current_user),
 ) -> DeviceLaunchResponse:
-    """严格受限于 AllowedLaunchApp 枚举白名单的安全应用唤起接口（绝不执行任意 Shell）。"""
+    """优先经当前用户在线的 WSS 桌面端安全唤起白名单应用（如向日葵）；无在线端则回退旧 MCP。"""
+    online_session = device_relay.resolve_target_session(
+        owner_username=current_user,
+        device_id=str(device_id) if device_id else None,
+    )
+    if online_session is not None:
+        try:
+            res = await device_relay.invoke_rpc(
+                owner_username=current_user,
+                device_id=online_session.device_id,
+                tool="launch_app",
+                args={"app": payload.app.value, "reason": payload.reason},
+            )
+            data = res.get("data") or {}
+            trace = {
+                "server": f"desktop-agent:{online_session.device_name}",
+                "tool": "launch_app",
+                "transport": "wss-relay",
+                "status": "ok" if res.get("ok") else f"error:{res.get('error')}",
+                "duration_ms": res.get("duration_ms", 0.0),
+            }
+            if not res.get("ok"):
+                raise HTTPException(status_code=403, detail=str(res.get("error") or "启动失败"))
+            return DeviceLaunchResponse(
+                app=str(data.get("app") or payload.app.value),
+                launched=bool(data.get("launched")),
+                message=str(data.get("message") or ""),
+                mcp_call=trace,
+            )
+        except (DeviceOfflineError, TimeoutError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     try:
         data, trace = await mcp_client.launch_whitelisted_app(
             app=payload.app.value,
             reason=payload.reason,
-            owner_username=current_user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-    if data.get("unconfigured"):
-        raise HTTPException(
-            status_code=400,
-            detail=str(data.get("message") or "你还没有绑定对端电脑。"),
-        )
 
     return DeviceLaunchResponse(
         app=str(data.get("app") or payload.app.value),
