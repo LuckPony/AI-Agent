@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psutil
 
-from chief_agent.config import AgentConfig, get_host_metadata
+from chief_agent import __version__
+from chief_agent.config import AgentConfig, get_app_data_dir, get_host_metadata
 from chief_agent.policy import (
     TRASH_DIR_NAME,
     SandboxPolicyError,
@@ -30,6 +34,7 @@ ALL_CAPABILITIES = [
     "write_file",
     "move_file",
     "trash_file",
+    "self_update",
 ]
 
 ALLOWED_LAUNCH_APPS = {"sunlogin", "vscode", "explorer"}
@@ -192,6 +197,11 @@ def execute_tool(
         if tool == "trash_file":
             data = _tool_trash_file(args, cfg, notify=notify)
             append_audit(tool, args, ok=True, detail=data.get("trashed_to", ""))
+            return True, data, None
+
+        if tool == "self_update":
+            data = _tool_self_update(args, cfg, notify=notify)
+            append_audit(tool, args, ok=True, detail=data.get("message", ""))
             return True, data, None
 
         raise SandboxPolicyError(f"安全红线拦截：不支持的操作类型「{tool}」。")
@@ -509,3 +519,110 @@ def _tool_trash_file(
     if notify:
         notify("AI 首席幕僚 · 已移入回收区", f"已将 {target.name} 安全移至 .chief_trash（可随时恢复）")
     return {"original_path": str(target), "trashed_to": str(trashed)}
+
+
+def _tool_self_update(
+    args: dict[str, Any],
+    cfg: AgentConfig,
+    *,
+    notify: NotifyCallback | None = None,
+) -> dict[str, Any]:
+    """安全自更新：仅从当前已信任的云端服务器下载最新安装包，校验 MZ 头与 SHA-256 后无缝替换重启。"""
+    target_version = str(args.get("version") or "latest").strip()
+    expected_sha256 = str(args.get("sha256") or "").strip().lower()
+
+    # 安全红线：严禁从任意第三方 URL 拉取可执行文件，固定只从用户已绑定的 server_url 下载
+    download_url = f"{cfg.normalized_server_url()}/api/devices/agent/download"
+    updates_dir = get_app_data_dir() / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_ver = "".join(ch if (ch.isalnum() or ch in ".-_") else "_" for ch in target_version)
+    part_path = updates_dir / f"chief-agent-{safe_ver}.exe.part"
+    new_exe_path = updates_dir / f"chief-agent-{safe_ver}.exe"
+
+    if notify:
+        notify("AI 首席幕僚 · 正在更新", f"正在后台下载新版本 v{target_version}，请稍候...")
+
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    header_bytes = b""
+    try:
+        with httpx.Client(timeout=180.0, follow_redirects=True) as client:
+            with client.stream("GET", download_url) as resp:
+                resp.raise_for_status()
+                with part_path.open("wb") as out:
+                    for chunk in resp.iter_bytes(chunk_size=128 * 1024):
+                        if not header_bytes:
+                            header_bytes = chunk[:2]
+                        out.write(chunk)
+                        hasher.update(chunk)
+                        total_bytes += len(chunk)
+
+        if total_bytes < 1024 * 1024 or header_bytes != b"MZ":
+            raise SandboxPolicyError("下载的安装包格式异常或损坏，已中止自动更新。")
+
+        actual_sha256 = hasher.hexdigest().lower()
+        if expected_sha256 and actual_sha256 != expected_sha256:
+            raise SandboxPolicyError("安装包 SHA-256 校验不匹配，已拦截安装以保障安全。")
+
+        os.replace(part_path, new_exe_path)
+    except Exception:
+        part_path.unlink(missing_ok=True)
+        raise
+
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        current_exe = Path(sys.executable).resolve()
+        pid = os.getpid()
+        updater_cmd = updates_dir / "apply_update.cmd"
+        cmd_script = (
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            f'set "SRC={new_exe_path}"\r\n'
+            f'set "DST={current_exe}"\r\n'
+            f"for /L %%i in (1,1,20) do (\r\n"
+            f'  tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
+            "  if errorlevel 1 goto do_replace\r\n"
+            "  timeout /t 1 /nobreak >nul\r\n"
+            ")\r\n"
+            ":do_replace\r\n"
+            "timeout /t 1 /nobreak >nul\r\n"
+            'move /Y "%SRC%" "%DST%" >nul 2>&1\r\n'
+            "if errorlevel 1 (\r\n"
+            "  timeout /t 2 /nobreak >nul\r\n"
+            '  move /Y "%SRC%" "%DST%" >nul 2>&1\r\n'
+            ")\r\n"
+            'start "" "%DST%"\r\n'
+            'del "%~f0" >nul 2>&1\r\n'
+        )
+        updater_cmd.write_text(cmd_script, encoding="utf-8")
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(updater_cmd)],
+            shell=False,
+            creationflags=creation_flags,
+        )
+        msg = f"已下载 v{target_version} 并启动自动替换安装，约 3 秒后将自动重启并重连上线。"
+        if notify:
+            notify("AI 首席幕僚 · 即将完成更新", msg)
+        return {
+            "updated": True,
+            "restarting": True,
+            "previous_version": __version__,
+            "target_version": target_version,
+            "sha256": actual_sha256,
+            "message": msg,
+        }
+
+    msg = f"已下载最新版本 v{target_version} 到 {new_exe_path}（当前为源码调试模式，未自动覆盖进程）。"
+    if notify:
+        notify("AI 首席幕僚 · 更新包已下载", msg)
+    return {
+        "updated": True,
+        "restarting": False,
+        "previous_version": __version__,
+        "target_version": target_version,
+        "saved_path": str(new_exe_path),
+        "message": msg,
+    }

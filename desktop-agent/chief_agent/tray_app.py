@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, simpledialog
 import pystray
 from PIL import Image, ImageDraw
 
+from chief_agent import __version__
 from chief_agent.client import DesktopAgentRuntime
 from chief_agent.config import (
     AgentConfig,
@@ -47,6 +48,7 @@ class ChiefTrayApp:
             self.config,
             on_status=self._handle_status_change,
             on_notify=self._handle_notify,
+            on_update_exit=self._handle_update_exit,
         )
         self._icon_lock = threading.RLock()
         self.icon = pystray.Icon(
@@ -179,6 +181,12 @@ class ChiefTrayApp:
             self._handle_notify("开机自启", "已开启开机自动启动" if target else "已关闭开机自动启动")
         self._refresh_menu()
 
+    def _handle_update_exit(self) -> None:
+        try:
+            self.icon.stop()
+        except Exception:
+            pass
+
     def _on_quit(self, icon, _item) -> None:
         self.runtime.stop()
         icon.stop()
@@ -187,6 +195,7 @@ class ChiefTrayApp:
         dir_count = len(self.config.allowed_dirs)
         return pystray.Menu(
             pystray.MenuItem(f"状态：{self.runtime.status_detail}", lambda _i, _m: None, enabled=False),
+            pystray.MenuItem(f"版本：v{__version__}", lambda _i, _m: None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 "重新绑定 / 切换账号" if self.config.is_paired else "立即绑定账号（打开网页确认）",
