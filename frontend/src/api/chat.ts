@@ -585,7 +585,7 @@ async function consumeSseStream(
     const { done, value } = await reader.read();
     if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
     const frames = buffer.split("\n\n");
     buffer = frames.pop() ?? "";
 
@@ -603,8 +603,12 @@ async function consumeSseStream(
       }
 
       if (!dataStr) continue;
-      const payload = JSON.parse(dataStr) as Record<string, unknown>;
-      onEvent(eventName, payload);
+      try {
+        const payload = JSON.parse(dataStr) as Record<string, unknown>;
+        onEvent(eventName, payload);
+      } catch {
+        // 忽略非 JSON 心跳或截断帧，防止打断整个流
+      }
     }
   }
 }
@@ -678,7 +682,8 @@ function dispatchStreamEvent(
 export async function streamChat(
   text: string,
   imageFile: File | null,
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal
 ): Promise<void> {
   const formData = new FormData();
   formData.append("text", text);
@@ -689,6 +694,7 @@ export async function streamChat(
   const response = await apiFetch("/api/chat/stream", {
     method: "POST",
     body: formData,
+    signal,
   });
 
   if (!response.ok) {
@@ -732,40 +738,63 @@ export async function subscribeNotifications(
   onStatusChange: (connected: boolean) => void,
   onServerPush?: (notification: ServerPushNotification) => void
 ): Promise<void> {
-  try {
-    const response = await apiFetch("/api/notifications/stream", {
-      method: "GET",
-      signal,
-    });
-    if (!response.ok) {
-      onStatusChange(false);
-      return;
-    }
-    onStatusChange(true);
-    await consumeSseStream(response, (eventName, payload) => {
-      if (eventName === "connected" || eventName === "heartbeat") {
+  let retryDelayMs = 2000;
+  while (!signal.aborted) {
+    try {
+      const response = await apiFetch("/api/notifications/stream", {
+        method: "GET",
+        signal,
+      });
+      if (!response.ok) {
+        onStatusChange(false);
+        if (response.status === 401 || response.status === 403) {
+          return;
+        }
+      } else {
+        retryDelayMs = 2000;
         onStatusChange(true);
+        await consumeSseStream(response, (eventName, payload) => {
+          if (eventName === "connected" || eventName === "heartbeat") {
+            onStatusChange(true);
+            return;
+          }
+          if (
+            eventName === "reminder" ||
+            eventName === "rollover" ||
+            eventName === "voice_transcribed" ||
+            eventName === "briefing" ||
+            eventName === "notification"
+          ) {
+            onServerPush?.({
+              event_type: String(payload.event_type ?? eventName),
+              title: String(payload.title ?? "系统提醒"),
+              body: String(payload.body ?? ""),
+              payload: (payload.payload as Record<string, unknown>) ?? undefined,
+            });
+          }
+        });
+        onStatusChange(false);
+      }
+    } catch (err) {
+      if (signal.aborted) {
         return;
       }
-      if (
-        eventName === "reminder" ||
-        eventName === "rollover" ||
-        eventName === "voice_transcribed" ||
-        eventName === "briefing" ||
-        eventName === "notification"
-      ) {
-        onServerPush?.({
-          event_type: String(payload.event_type ?? eventName),
-          title: String(payload.title ?? "系统提醒"),
-          body: String(payload.body ?? ""),
-          payload: (payload.payload as Record<string, unknown>) ?? undefined,
-        });
-      }
-    });
-  } catch (err) {
-    if (!signal.aborted) {
-      console.warn("Notifications SSE disconnected:", err);
+      console.warn("Notifications SSE disconnected, retrying:", err);
       onStatusChange(false);
     }
+
+    if (signal.aborted) return;
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, retryDelayMs);
+      signal.addEventListener(
+        "abort",
+        () => {
+          window.clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+    });
+    retryDelayMs = Math.min(retryDelayMs * 2, 15000);
   }
 }

@@ -51,6 +51,7 @@ import {
   undoEventVersion,
   uploadVoiceNote,
 } from "../api/chat";
+import { buildPublicApiUrl } from "../api/config";
 import { AdminLoginView } from "../components/AdminLoginView";
 import { AdminUsersDrawer } from "../components/AdminUsersDrawer";
 import { AnalyticsReportCard } from "../components/AnalyticsReportCard";
@@ -119,15 +120,15 @@ export function AdminConsolePage() {
 
   const token = useAppStore((s) => s.adminToken);
   const adminUsername = useAppStore((s) => s.adminUsername);
-  const messages = useAppStore((s) => s.messages);
+  const messages = useAppStore((s) => s.adminMessages);
   const showEventsDrawer = useAppStore((s) => s.showEventsDrawer);
   const showDebugDrawer = useAppStore((s) => s.showDebugDrawer);
-  const notifConnected = useAppStore((s) => s.notifConnected);
-  const addMessage = useAppStore((s) => s.addMessage);
-  const updateMessage = useAppStore((s) => s.updateMessage);
+  const notifConnected = useAppStore((s) => s.adminNotifConnected);
+  const addMessage = useAppStore((s) => s.addAdminMessage);
+  const updateMessage = useAppStore((s) => s.updateAdminMessage);
   const setShowEventsDrawer = useAppStore((s) => s.setShowEventsDrawer);
   const setShowDebugDrawer = useAppStore((s) => s.setShowDebugDrawer);
-  const setNotifConnected = useAppStore((s) => s.setNotifConnected);
+  const setNotifConnected = useAppStore((s) => s.setAdminNotifConnected);
   const clearAdminAuth = useAppStore((s) => s.clearAdminAuth);
   const [showUsersDrawer, setShowUsersDrawer] = useState(false);
 
@@ -159,6 +160,15 @@ export function AdminConsolePage() {
   const [launchingSunlogin, setLaunchingSunlogin] = useState(false);
   const [reportBusyMsgId, setReportBusyMsgId] = useState<string | null>(null);
   const [planABusyDate, setPlanABusyDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveLedger(null);
+    setReflectTarget(null);
+    setEvidenceTarget(null);
+    setShowUsersDrawer(false);
+    voiceJobToMsgRef.current.clear();
+    pendingVoiceResultsRef.current.clear();
+  }, [token, adminUsername]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -563,7 +573,7 @@ export function AdminConsolePage() {
   const handleCopyIcs = async () => {
     try {
       const info = await fetchIcsSubscribeInfo();
-      const fullUrl = `${window.location.origin}${info.ics_path}`;
+      const fullUrl = buildPublicApiUrl(info.ics_path);
       await navigator.clipboard.writeText(fullUrl);
       alert(`已复制手机日历订阅地址：\n${fullUrl}\n\n${info.note}`);
     } catch (err) {

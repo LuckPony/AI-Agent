@@ -111,6 +111,22 @@ export function UserAppShell() {
   const pendingVoiceResultsRef = useRef<
     Map<string, { status: string; transcript: string; errorMessage: string }>
   >(new Map());
+  const chatAbortRef = useRef<AbortController | null>(null);
+
+  // 切换账号或退出登录时彻底清空所有租户本地状态与进行中的流式请求，防止跨用户串数据
+  useEffect(() => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setWeeklyReport(null);
+    setOauthNotice(null);
+    setReflectTarget(null);
+    setActiveTab("chat");
+    setWeekOffset(0);
+    setAnalyticsWeekOffset(0);
+    setIsSending(false);
+    voiceJobToMsgRef.current.clear();
+    pendingVoiceResultsRef.current.clear();
+  }, [token, username]);
 
   useEffect(() => {
     if (token && role === "admin") {
@@ -211,6 +227,9 @@ export function UserAppShell() {
       activeNode: "dedup_node",
       isStreaming: true,
     });
+    chatAbortRef.current?.abort();
+    const abortCtrl = new AbortController();
+    chatAbortRef.current = abortCtrl;
     setIsSending(true);
 
     try {
@@ -260,8 +279,11 @@ export function UserAppShell() {
             error: errMsg,
             content: m.content || errMsg,
           })),
-      });
+      }, abortCtrl.signal);
     } catch (err) {
+      if (abortCtrl.signal.aborted) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : "网络连接暂时异常，请稍后重试。";
       updateMessage(assistantMsgId, (m) => ({
         ...m,
@@ -271,6 +293,9 @@ export function UserAppShell() {
         content: msg,
       }));
     } finally {
+      if (chatAbortRef.current === abortCtrl) {
+        chatAbortRef.current = null;
+      }
       setIsSending(false);
     }
   };

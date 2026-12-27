@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Bell,
@@ -28,8 +29,12 @@ import { navigateTo } from "./navigation";
 const GITHUB_PAT_CREATE_URL =
   "https://github.com/settings/tokens/new?scopes=repo,read:user&description=AI-Chief-of-Staff";
 
+const consumedPairCodes = new Set<string>();
+
 export function DesktopSetupPage() {
+  const queryClient = useQueryClient();
   const token = useAppStore((s) => s.token);
+  const username = useAppStore((s) => s.username);
   const setAuth = useAppStore((s) => s.setAuth);
 
   const [exchanging, setExchanging] = useState(false);
@@ -53,12 +58,14 @@ export function DesktopSetupPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
-    if (!code) return;
+    if (!code || consumedPairCodes.has(code)) return;
+    consumedPairCodes.add(code);
 
     setExchanging(true);
     setPairError(null);
     exchangePairingCode(code)
       .then((res) => {
+        queryClient.clear();
         setAuth(res.access_token, res.username, res.role, res.display_name);
         window.history.replaceState({}, "", "/setup/desktop");
       })
@@ -66,7 +73,7 @@ export function DesktopSetupPage() {
         setPairError(err instanceof Error ? err.message : "配对链接无效或已过期");
       })
       .finally(() => setExchanging(false));
-  }, [setAuth]);
+  }, [setAuth, queryClient]);
 
   const loadProfile = async () => {
     try {
@@ -88,8 +95,20 @@ export function DesktopSetupPage() {
   };
 
   useEffect(() => {
+    setProfile(null);
+    setGhOAuth(null);
+    setSavedNotice(null);
+    setProbeResult(null);
+    setGhRepo("");
+    setGhToken("");
+    setNotionToken("");
+    setDeviceName("实验室 4090 台式机");
+    setDeviceUrl("");
+    setDeviceAlias("");
+    setDeviceToken("");
+    setFeishuWebhook("");
     if (token) void loadProfile();
-  }, [token]);
+  }, [token, username]);
 
   if (exchanging) {
     return (

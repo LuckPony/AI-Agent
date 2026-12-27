@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Cpu,
@@ -41,26 +41,16 @@ function summarizeSystemStatus(data: Record<string, unknown>): string {
   if (typeof data.cpu_percent === "number") {
     parts.push(`CPU ${data.cpu_percent.toFixed(0)}%`);
   }
-  if (typeof data.memory_percent === "number") {
-    const used = data.memory_used_gb;
-    const total = data.memory_total_gb;
-    parts.push(
-      typeof used === "number" && typeof total === "number"
-        ? `内存 ${used}/${total}GB (${data.memory_percent.toFixed(0)}%)`
-        : `内存 ${data.memory_percent.toFixed(0)}%`
-    );
+  if (typeof data.memory_summary === "string" && data.memory_summary.trim()) {
+    parts.push(data.memory_summary.trim());
+  } else if (typeof data.memory_percent === "number") {
+    parts.push(`内存 ${data.memory_percent.toFixed(0)}%`);
   }
-  const gpus = Array.isArray(data.gpus) ? (data.gpus as Array<Record<string, unknown>>) : [];
-  if (gpus.length > 0) {
-    const g = gpus[0];
-    parts.push(
-      `GPU ${String(g.name || "显卡")} ${String(g.memory_used_mb ?? 0)}/${String(
-        g.memory_total_mb ?? 0
-      )}MB`
-    );
+  if (typeof data.disk_summary === "string" && data.disk_summary.trim()) {
+    parts.push(data.disk_summary.trim());
   }
-  if (typeof data.uptime_hours === "number") {
-    parts.push(`运行 ${data.uptime_hours}h`);
+  if (typeof data.gpu_summary === "string" && data.gpu_summary.trim()) {
+    parts.push(data.gpu_summary.trim());
   }
   return parts.length > 0 ? parts.join(" · ") : "已获取设备状态，一切正常";
 }
@@ -80,6 +70,7 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   const [quickName, setQuickName] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairNotice, setPairNotice] = useState<DeviceActionFeedback | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
 
   const loadDevices = useCallback(async () => {
     setLoading(true);
@@ -101,6 +92,12 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
       setConfirmRevokeId(null);
       setEditingId(null);
     }
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
   }, [open, loadDevices]);
 
   if (!open) return null;
@@ -194,7 +191,11 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
         ok: true,
         text: `已绑定「${res.device_name}」！请稍等 2 秒后点右上角刷新查看绿色在线状态。`,
       });
-      setTimeout(() => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
         void loadDevices();
         onChanged?.();
       }, 1500);
