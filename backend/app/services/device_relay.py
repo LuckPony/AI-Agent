@@ -26,6 +26,7 @@ class OnlineDeviceSession:
     websocket: WebSocket
     capabilities: list[str] = field(default_factory=list)
     allowed_dirs: list[str] = field(default_factory=list)
+    agent_version: str | None = None
     connected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_heartbeat_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -46,6 +47,7 @@ class DeviceRelayManager:
         websocket: WebSocket,
         capabilities: list[str] | None = None,
         allowed_dirs: list[str] | None = None,
+        agent_version: str | None = None,
     ) -> OnlineDeviceSession:
         existing = self._sessions.get(device_id)
         if existing is not None and existing.websocket is not websocket:
@@ -62,6 +64,7 @@ class DeviceRelayManager:
             websocket=websocket,
             capabilities=list(capabilities or []),
             allowed_dirs=list(allowed_dirs or []),
+            agent_version=agent_version,
         )
         self._sessions[device_id] = session
         logger.info(
@@ -136,6 +139,7 @@ class DeviceRelayManager:
         device_name: str | None = None,
         capabilities: list[str] | None = None,
         allowed_dirs: list[str] | None = None,
+        agent_version: str | None = None,
     ) -> None:
         session = self._sessions.get(device_id)
         if session is None:
@@ -147,6 +151,8 @@ class DeviceRelayManager:
             session.capabilities = list(capabilities)
         if allowed_dirs is not None:
             session.allowed_dirs = list(allowed_dirs)
+        if agent_version is not None:
+            session.agent_version = agent_version
 
     def handle_incoming_message(self, device_id: str, message: dict[str, Any]) -> None:
         session = self._sessions.get(device_id)
@@ -155,10 +161,22 @@ class DeviceRelayManager:
 
         msg_type = str(message.get("type") or "")
         if msg_type == "heartbeat":
-            if isinstance(message.get("allowed_dirs"), list):
+            new_dirs = (
+                [str(x) for x in message["allowed_dirs"]]
+                if isinstance(message.get("allowed_dirs"), list)
+                else None
+            )
+            new_ver = (
+                str(message["agent_version"]).strip()
+                if isinstance(message.get("agent_version"), str)
+                and message["agent_version"].strip()
+                else None
+            )
+            if new_dirs is not None or new_ver is not None:
                 self.update_session_meta(
                     device_id,
-                    allowed_dirs=[str(x) for x in message["allowed_dirs"]],
+                    allowed_dirs=new_dirs,
+                    agent_version=new_ver,
                 )
             return
 
