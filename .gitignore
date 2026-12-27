@@ -2,15 +2,38 @@
 .venv/
 __pycache__/
 *.pyc
+*.pyo
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 
-# Secrets & local runtime data
+# Desktop Agent build artifacts (built automatically by GitHub Actions)
+desktop-agent/.venv/
+desktop-agent/build/
+desktop-agent/dist/
+desktop-agent/*.spec
+
+# Secrets & local env files (keep *.example / *.template only)
 .env
+*.env
+.env.*
+!.env.example
+!.env.prod.example
+!backend/.env.example
+!backend/.env.prod.example
+!frontend/.env.production.example
+!deploy/backend.env.prod.template
+prod.env
 backend/.env
+deploy/backend.env.prod
+
+# Local runtime data, logs & database dumps
 backend/data/
 backend/eval/v0_baseline_report.json
+*.sqlite*
+*.db
+*.sql.gz
+*.log
 
 # Frontend
 frontend/node_modules/
@@ -23,11 +46,16 @@ Thumbs.db
 .vscode/
 .idea/
 
-# SSL certs & deploy tarballs
+# SSL certs, SSH keys & deploy tarballs
 *.zip
 *.pem
 *.key
 *.crt
 *.csr
+*.pfx
+*.p12
+*.jks
+id_rsa*
+id_ed25519*
 assistance-backend.tar.gz
 assistance-dist.tar.gz
