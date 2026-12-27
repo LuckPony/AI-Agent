@@ -333,10 +333,40 @@ export function UserChatTab({
                     </div>
                   )}
 
-                  {/* 其他审批卡（冲突 / 重要日程保护 / 后续任务联动） */}
+                                    {/* 其他审批卡（冲突 / 重要日程保护 / 后续任务联动 / 电脑文件写删审批） */}
                   {approval && approval.payload.approval_type !== "capacity_overload" && (
                     <div className="mt-3 space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
                       <p className="text-slate-700">{approval.payload.summary}</p>
+                      {approval.payload.approval_type === "device_action" &&
+                        approval.payload.device_action && (
+                          <div className="space-y-1 rounded-xl border border-amber-200/80 bg-white/90 p-2.5 text-[11px] text-slate-700">
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-500">目标电脑</span>
+                              <span className="font-semibold text-[#111827]">
+                                {approval.payload.device_action.device_name}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-500">执行操作</span>
+                              <span className="font-mono font-medium text-[#2563EB]">
+                                {approval.payload.device_action.tool}
+                              </span>
+                            </div>
+                            {Object.entries(approval.payload.device_action.args || {}).map(
+                              ([k, v]) => (
+                                <div key={k} className="flex items-start justify-between gap-2">
+                                  <span className="shrink-0 text-slate-500">{k}</span>
+                                  <span className="break-all text-right font-mono text-[10px] text-slate-800">
+                                    {typeof v === "string" ? v : JSON.stringify(v)}
+                                  </span>
+                                </div>
+                              )
+                            )}
+                            <p className="pt-1 text-[10px] text-emerald-700">
+                              安全保护：覆盖文件前自动留 .bak 备份，删除仅移入可恢复的 .chief_trash 回收区。
+                            </p>
+                          </div>
+                        )}
                       {approval.resolvedDecision ? (
                         <div className="font-medium text-[#10B981]">已确认处理</div>
                       ) : (
@@ -377,6 +407,18 @@ export function UserChatTab({
                               className="rounded-full bg-[#F43F5E] px-3 py-1.5 font-medium text-white"
                             >
                               确认修改
+                            </button>
+                          )}
+                          {approval.payload.approval_type === "device_action" && (
+                            <button
+                              type="button"
+                              disabled={approvalBusyId === msg.id}
+                              onClick={() =>
+                                onApprovalDecision(msg.id, approval, "approve_device_action")
+                              }
+                              className="rounded-full bg-[#2563EB] px-3 py-1.5 font-medium text-white"
+                            >
+                              确认在电脑执行
                             </button>
                           )}
                           {approval.payload.approval_type === "dag_cascade" && (

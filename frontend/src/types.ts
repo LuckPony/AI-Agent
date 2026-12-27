@@ -364,6 +364,7 @@ export type ApprovalDecision =
   | "reschedule"
   | "parallel"
   | "approve_change"
+  | "approve_device_action"
   | "cascade_shift"
   | "mark_blocked"
   | "capacity_plan_a"
@@ -385,18 +386,26 @@ export interface ApprovalDownstreamItem {
   suggested_start_time?: string;
 }
 
+export interface ApprovalDeviceActionInfo {
+  device_name: string;
+  tool: string;
+  args: Record<string, unknown>;
+}
+
 export interface ApprovalPayload {
   approval_type:
     | "time_conflict"
     | "high_authority_guard"
     | "dag_cascade"
     | "capacity_overload"
+    | "device_action"
     | string;
   summary: string;
   conflicts?: ApprovalConflictItem[];
   blocked_downstream?: ApprovalDownstreamItem[];
   suggested_slot?: string;
   capacity_proposal?: CapacityTradeoffProposal;
+  device_action?: ApprovalDeviceActionInfo;
 }
 
 export interface PendingApproval {

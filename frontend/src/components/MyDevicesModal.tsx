@@ -1,0 +1,521 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Check,
+  Cpu,
+  FolderOpen,
+  Laptop,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
+import {
+  approveDevicePair,
+  callDeviceRpc,
+  fetchMyDevices,
+  renameMyDevice,
+  revokeMyDevice,
+  type UserDeviceItem,
+} from "../api/devices";
+import { navigateTo } from "../pages/navigation";
+
+interface MyDevicesModalProps {
+  open: boolean;
+  onClose: () => void;
+  onChanged?: () => void;
+}
+
+interface DeviceActionFeedback {
+  ok: boolean;
+  text: string;
+}
+
+function summarizeSystemStatus(data: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (typeof data.cpu_percent === "number") {
+    parts.push(`CPU ${data.cpu_percent.toFixed(0)}%`);
+  }
+  if (typeof data.memory_percent === "number") {
+    const used = data.memory_used_gb;
+    const total = data.memory_total_gb;
+    parts.push(
+      typeof used === "number" && typeof total === "number"
+        ? `内存 ${used}/${total}GB (${data.memory_percent.toFixed(0)}%)`
+        : `内存 ${data.memory_percent.toFixed(0)}%`
+    );
+  }
+  const gpus = Array.isArray(data.gpus) ? (data.gpus as Array<Record<string, unknown>>) : [];
+  if (gpus.length > 0) {
+    const g = gpus[0];
+    parts.push(
+      `GPU ${String(g.name || "显卡")} ${String(g.memory_used_mb ?? 0)}/${String(
+        g.memory_total_mb ?? 0
+      )}MB`
+    );
+  }
+  if (typeof data.uptime_hours === "number") {
+    parts.push(`运行 ${data.uptime_hours}h`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "已获取设备状态，一切正常";
+}
+
+export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps) {
+  const [devices, setDevices] = useState<UserDeviceItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, DeviceActionFeedback>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+
+  const [quickCode, setQuickCode] = useState("");
+  const [quickName, setQuickName] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairNotice, setPairNotice] = useState<DeviceActionFeedback | null>(null);
+
+  const loadDevices = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await fetchMyDevices();
+      setDevices(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载设备列表失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      void loadDevices();
+      setPairNotice(null);
+      setConfirmRevokeId(null);
+      setEditingId(null);
+    }
+  }, [open, loadDevices]);
+
+  if (!open) return null;
+
+  const handleStatusProbe = async (dev: UserDeviceItem) => {
+    const key = `status:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await callDeviceRpc(dev.id, "get_system_status", {});
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: res.ok
+          ? { ok: true, text: summarizeSystemStatus(res.data) }
+          : { ok: false, text: res.error || "获取状态失败" },
+      }));
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "请求失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleLaunchSunlogin = async (dev: UserDeviceItem) => {
+    const key = `sunlogin:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await callDeviceRpc(dev.id, "launch_app", {
+        app: "sunlogin",
+        reason: "用户端一键远程协助",
+      });
+      const msg =
+        (typeof res.data?.message === "string" && res.data.message) ||
+        (res.ok ? "已在电脑端唤起向日葵" : res.error || "唤起向日葵失败");
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: res.ok, text: msg },
+      }));
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "唤起失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveRename = async (deviceId: string) => {
+    const trimmed = editingName.trim();
+    if (!trimmed) return;
+    setBusyKey(`rename:${deviceId}`);
+    try {
+      const updated = await renameMyDevice(deviceId, trimmed);
+      setDevices((prev) => prev.map((d) => (d.id === deviceId ? updated : d)));
+      setEditingId(null);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "改名失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRevoke = async (deviceId: string) => {
+    setBusyKey(`revoke:${deviceId}`);
+    try {
+      await revokeMyDevice(deviceId);
+      setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+      setConfirmRevokeId(null);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "解绑失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleQuickPair = async () => {
+    const code = quickCode.trim().toUpperCase();
+    if (!code) return;
+    setPairingBusy(true);
+    setPairNotice(null);
+    try {
+      const res = await approveDevicePair(code, quickName.trim() || undefined);
+      setQuickCode("");
+      setQuickName("");
+      setPairNotice({
+        ok: true,
+        text: `已绑定「${res.device_name}」！请稍等 2 秒后点右上角刷新查看绿色在线状态。`,
+      });
+      setTimeout(() => {
+        void loadDevices();
+        onChanged?.();
+      }, 1500);
+    } catch (err) {
+      setPairNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : "配对失败，请确认 6 位码正确且未过期",
+      });
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const onlineCount = devices.filter((d) => d.is_online).length;
+
+  return (
+    <div
+      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[86vh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-bold text-[#111827]">我的电脑与远程设备</h3>
+            <p className="text-[11px] text-[#6B7280]">
+              当前 {onlineCount} 台在线 / 共 {devices.length} 台已绑定
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void loadDevices()}
+              disabled={loading}
+              title="刷新在线状态"
+              className="rounded-full p-1.5 text-[#6B7280] transition hover:bg-slate-100 hover:text-[#111827]"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-full p-1.5 text-[#6B7280] transition hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mb-3 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {error}
+          </div>
+        )}
+
+        {/* 已绑定设备列表 */}
+        <div className="space-y-2.5">
+          {loading && devices.length === 0 ? (
+            <div className="flex items-center justify-center py-8 text-xs text-[#6B7280]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#2563EB]" />
+              正在检查设备在线状态...
+            </div>
+          ) : devices.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D1D5DB] bg-[#F7F8FA] p-5 text-center text-xs text-[#6B7280]">
+              <Laptop className="mx-auto mb-2 h-6 w-6 text-slate-400" />
+              <div className="font-medium text-[#374151]">还没有绑定任何电脑</div>
+              <p className="mt-1 text-[11px]">
+                在需要操控的电脑上双击运行 <code className="font-mono">chief-agent.exe</code>{" "}
+                即可 2 步接入
+              </p>
+            </div>
+          ) : (
+            devices.map((dev) => {
+              const fb = feedbackMap[dev.id];
+              const isEditing = editingId === dev.id;
+              const isConfirmRevoke = confirmRevokeId === dev.id;
+              return (
+                <div
+                  key={dev.id}
+                  className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            className="w-full rounded-lg border border-[#2563EB] bg-white px-2 py-1 text-xs font-medium text-[#111827] outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyKey === `rename:${dev.id}`}
+                            onClick={() => void handleSaveRename(dev.id)}
+                            className="rounded-lg bg-[#2563EB] p-1.5 text-white"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="rounded-lg bg-slate-200 p-1.5 text-slate-600"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              dev.is_online ? "bg-[#10B981]" : "bg-slate-300"
+                            }`}
+                          />
+                          <span className="truncate font-semibold text-[#111827]">
+                            {dev.device_name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(dev.id);
+                              setEditingName(dev.device_name);
+                            }}
+                            title="重命名"
+                            className="text-slate-400 hover:text-[#2563EB]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      <div className="mt-0.5 truncate text-[11px] text-[#6B7280]">
+                        {dev.hostname || "未上报主机名"}
+                        {dev.os_info ? ` · ${dev.os_info}` : ""}
+                      </div>
+                    </div>
+
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        dev.is_online
+                          ? "bg-emerald-50 text-[#10B981]"
+                          : "bg-slate-200/70 text-[#6B7280]"
+                      }`}
+                    >
+                      {dev.is_online ? (
+                        <>
+                          <Wifi className="h-3 w-3" /> 在线
+                        </>
+                      ) : (
+                        <>
+                          <WifiOff className="h-3 w-3" /> 离线
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* 已授权沙箱目录 */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    {dev.allowed_dirs.length > 0 ? (
+                      dev.allowed_dirs.map((dir) => (
+                        <span
+                          key={dir}
+                          className="max-w-full truncate rounded-md border border-[#E5E7EB] bg-white px-2 py-0.5 font-mono text-[10px] text-[#374151]"
+                          title={dir}
+                        >
+                          {dir}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-[10px] text-[#9CA3AF]">
+                        尚未授权文件夹（右键电脑托盘图标可添加）
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 快捷操作栏 */}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!dev.is_online || busyKey !== null}
+                      onClick={() => void handleStatusProbe(dev)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      {busyKey === `status:${dev.id}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-[#2563EB]" />
+                      ) : (
+                        <Cpu className="h-3 w-3 text-[#2563EB]" />
+                      )}
+                      查状态
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!dev.is_online || busyKey !== null}
+                      onClick={() => void handleLaunchSunlogin(dev)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      {busyKey === `sunlogin:${dev.id}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-[#10B981]" />
+                      ) : (
+                        <Smartphone className="h-3 w-3 text-[#10B981]" />
+                      )}
+                      开向日葵
+                    </button>
+
+                    {isConfirmRevoke ? (
+                      <div className="ml-auto flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busyKey === `revoke:${dev.id}`}
+                          onClick={() => void handleRevoke(dev.id)}
+                          className="rounded-xl bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white"
+                        >
+                          确认踢下线
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="rounded-xl border border-[#E5E7EB] bg-white px-2 py-1.5 text-[11px] text-[#6B7280]"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeId(dev.id)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        解绑
+                      </button>
+                    )}
+                  </div>
+
+                  {fb && (
+                    <div
+                      className={`mt-2.5 rounded-xl px-2.5 py-2 text-[11px] leading-relaxed ${
+                        fb.ok
+                          ? "bg-emerald-50 text-emerald-800"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {fb.text}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* 2 步添加新电脑 */}
+        <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-[#111827]">
+            <Plus className="h-4 w-4 text-[#2563EB]" />
+            <span>2 步添加新电脑</span>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[#374151]">
+            1. 在电脑上双击运行 <code className="font-mono">chief-agent.exe</code>；
+            <br />
+            2. 在弹出的网页点「确认绑定」，或者把电脑显示的 <strong>6 位配对码</strong> 填在下面直接确认：
+          </p>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-2">
+            <input
+              value={quickCode}
+              onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
+              placeholder="6 位配对码"
+              maxLength={12}
+              className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 font-mono text-xs font-semibold uppercase outline-none focus:border-[#2563EB]"
+            />
+            <input
+              value={quickName}
+              onChange={(e) => setQuickName(e.target.value)}
+              placeholder="备注名（可选）"
+              className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs outline-none focus:border-[#2563EB]"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={pairingBusy || !quickCode.trim()}
+            onClick={() => void handleQuickPair()}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] py-2 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+          >
+            {pairingBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            输入配对码立即绑定
+          </button>
+
+          {pairNotice && (
+            <div
+              className={`mt-2 rounded-xl px-2.5 py-2 text-[11px] ${
+                pairNotice.ok
+                  ? "bg-emerald-100/80 text-emerald-900"
+                  : "bg-rose-100/80 text-rose-800"
+              }`}
+            >
+              {pairNotice.text}
+            </div>
+          )}
+
+          <div className="mt-2.5 flex items-center justify-between border-t border-blue-100 pt-2 text-[10px] text-[#6B7280]">
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB]" />
+              出站加密长连接，无需公网端口
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                navigateTo("/setup/desktop");
+              }}
+              className="font-medium text-[#2563EB] hover:underline"
+            >
+              飞书/Notion 配置 ›
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

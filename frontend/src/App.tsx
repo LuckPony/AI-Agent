@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AdminConsolePage } from "./pages/AdminConsolePage";
 import { DesktopSetupPage } from "./pages/DesktopSetupPage";
+import { DevicePairPage } from "./pages/DevicePairPage";
 import { UserAppShell } from "./pages/UserAppShell";
 
 export default function App() {
@@ -19,7 +20,10 @@ export default function App() {
   if (pathname.startsWith("/admin")) {
     return <AdminConsolePage />;
   }
-  if (pathname.startsWith("/setup/desktop") || pathname.startsWith("/pair")) {
+  if (pathname.startsWith("/pair")) {
+    return <DevicePairPage />;
+  }
+  if (pathname.startsWith("/setup/desktop")) {
     return <DesktopSetupPage />;
   }
   return <UserAppShell />;
