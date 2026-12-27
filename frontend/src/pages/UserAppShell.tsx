@@ -771,8 +771,8 @@ export function UserAppShell() {
   ];
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[#EEF0F4]">
-      <div className="flex h-full w-full max-w-[460px] flex-col overflow-hidden bg-[#F7F8FA] shadow-2xl shadow-slate-300/60 sm:h-[calc(100%-24px)] sm:rounded-[32px] sm:border sm:border-slate-200/90">
+    <div className="flex h-full w-full items-center justify-center overflow-hidden overscroll-none bg-[#EEF0F4]">
+      <div className="flex h-full w-full max-w-[460px] flex-col overflow-hidden overscroll-none bg-[#F7F8FA] shadow-2xl shadow-slate-300/60 sm:h-[calc(100%-24px)] sm:rounded-[32px] sm:border sm:border-slate-200/90">
         <div className="min-h-0 flex-1 overflow-hidden">
           {activeTab === "chat" && (
             <UserChatTab
@@ -860,7 +860,7 @@ export function UserAppShell() {
         </div>
 
         {/* 毛玻璃固定四键底栏 */}
-        <nav className="grid shrink-0 grid-cols-4 border-t border-[#E5E7EB]/80 bg-white/90 px-2 pb-2 pt-2 backdrop-blur-md">
+        <nav className="grid shrink-0 touch-none select-none grid-cols-4 border-t border-[#E5E7EB]/80 bg-white/90 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-md">
           {navItems.map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
             return (

@@ -313,7 +313,7 @@ export function UserWeeklyTab({
       </header>
 
       {/* 主体内容区 */}
-      <main className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+      <main className="scroll-area-touch flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
         {/* ================= 视图 1：按日视图 ================= */}
         {viewMode === "day" && (
           <>

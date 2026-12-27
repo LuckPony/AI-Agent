@@ -284,9 +284,9 @@ export function UserChatTab({
   };
 
   return (
-    <div className="relative flex h-full flex-col bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F3F5F9]">
+    <div className="relative flex h-full flex-col overflow-hidden overscroll-none bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F3F5F9]">
       {/* 高级磨砂玻璃顶栏 */}
-      <header className="flex shrink-0 items-center justify-between border-b border-slate-200/70 bg-white/85 px-4 py-3 backdrop-blur-xl">
+      <header className="flex shrink-0 touch-none select-none items-center justify-between border-b border-slate-200/70 bg-white/85 px-4 py-3 backdrop-blur-xl">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white shadow-sm shadow-blue-500/25">
             <Sparkles className="h-4 w-4" />
@@ -334,7 +334,7 @@ export function UserChatTab({
       </header>
 
       {/* 对话流 */}
-      <main className="flex-1 space-y-4 overflow-y-auto px-4 py-5">
+      <main className="scroll-area-touch flex-1 space-y-4 overflow-y-auto px-4 py-5">
         {isFreshConversation && (
           <section className="animate-chat-in relative overflow-hidden rounded-3xl border border-white/80 bg-gradient-to-br from-white via-blue-50/40 to-indigo-50/50 p-4 shadow-[0_8px_30px_rgba(37,99,235,0.06)]">
             <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-blue-400/15 blur-2xl" />
@@ -769,8 +769,8 @@ export function UserChatTab({
       )}
 
       {/* 快捷推荐任务芯片 + 悬浮磨砂输入栏（支持文字 / 按住说话切换） */}
-      <div className="shrink-0 bg-gradient-to-t from-[#F3F5F9] via-[#F3F5F9]/95 to-transparent px-4 pb-3 pt-2">
-        <div className="no-scrollbar mb-2.5 flex items-center gap-2 overflow-x-auto pb-0.5">
+      <div className="shrink-0 overscroll-none bg-gradient-to-t from-[#F3F5F9] via-[#F3F5F9]/95 to-transparent px-4 pb-3 pt-2">
+        <div className="no-scrollbar mb-2.5 flex touch-pan-x items-center gap-2 overflow-x-auto overscroll-x-contain pb-0.5">
           {QUICK_CHIPS.map((chip) => (
             <button
               key={chip.label}

@@ -575,7 +575,7 @@ export function UserAnalyticsTab({
         </div>
       </div>
 
-      <main className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      <main className="scroll-area-touch flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {/* ================= 视角 1：综合总览 ================= */}
         {viewMode === "overview" && (
           <>

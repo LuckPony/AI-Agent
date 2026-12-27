@@ -83,8 +83,8 @@ export function DevicePairPage() {
   if (!token) {
     const initialCode = getUrlPairCode();
     return (
-      <div className="min-h-screen bg-[#F7F8FA]">
-        <div className="bg-blue-600 px-4 py-2.5 text-center text-xs font-medium text-white">
+      <div className="scroll-area-touch flex h-full flex-col overflow-y-auto bg-[#F7F8FA]">
+        <div className="shrink-0 bg-blue-600 px-4 py-2.5 text-center text-xs font-medium text-white">
           {initialCode
             ? `请先登录你的懂事助手账号，登录后即可一键绑定电脑（配对码：${initialCode}）`
             : "请先登录你的懂事助手账号，登录后即可绑定你的电脑"}
@@ -101,7 +101,7 @@ export function DevicePairPage() {
     pairInfo !== null && (pairInfo.status === "approved" || pairInfo.status === "claimed");
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#F7F8FA] px-4 py-8">
+    <div className="scroll-area-touch flex h-full flex-col items-center justify-center overflow-y-auto bg-[#F7F8FA] px-4 py-8">
       <div className="w-full max-w-md rounded-3xl border border-[#E5E7EB] bg-white p-6 shadow-xl shadow-slate-900/5">
         <div className="mb-5 flex items-center justify-between">
           <button

@@ -112,7 +112,7 @@ export function DesktopSetupPage() {
 
   if (exchanging) {
     return (
-      <div className="flex min-h-full items-center justify-center bg-[#EEF0F4]">
+      <div className="flex h-full items-center justify-center overflow-y-auto bg-[#EEF0F4]">
         <div className="flex items-center gap-2 rounded-2xl bg-white px-6 py-4 text-sm text-[#111827] shadow-sm">
           <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
           正在核验电脑端一次性配对链接...
@@ -123,7 +123,7 @@ export function DesktopSetupPage() {
 
   if (!token) {
     return (
-      <div className="flex min-h-full flex-col bg-[#EEF0F4]">
+      <div className="scroll-area-touch flex h-full flex-col overflow-y-auto bg-[#EEF0F4]">
         {pairError && (
           <div className="mx-auto mt-6 max-w-sm rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
             {pairError}
@@ -183,7 +183,7 @@ export function DesktopSetupPage() {
   ).trim();
 
   return (
-    <div className="min-h-full bg-[#F7F8FA] px-4 py-8">
+    <div className="scroll-area-touch h-full overflow-y-auto bg-[#F7F8FA] px-4 py-8">
       <div className="mx-auto max-w-4xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-5 py-4 shadow-sm">
           <div className="flex items-center gap-3">

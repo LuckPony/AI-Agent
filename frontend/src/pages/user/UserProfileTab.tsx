@@ -275,7 +275,7 @@ export function UserProfileTab({
 
   return (
     <div className="flex h-full flex-col bg-[#F7F8FA]">
-      <main className="flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-5">
+      <main className="scroll-area-touch flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-5">
         {oauthNotice && (
           <div
             className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-medium ${

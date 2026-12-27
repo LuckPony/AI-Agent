@@ -138,7 +138,7 @@ export function LoginView() {
   };
 
   return (
-    <div className="relative flex min-h-full items-center justify-center overflow-hidden bg-gradient-to-br from-[#EFF4FF] via-[#F6F8FC] to-[#EEF2FF] px-4 py-8">
+    <div className="scroll-area-touch relative flex h-full items-center justify-center overflow-y-auto overflow-x-hidden bg-gradient-to-br from-[#EFF4FF] via-[#F6F8FC] to-[#EEF2FF] px-4 py-8">
       {/* 柔和氛围光晕与微点阵背景 */}
       <div
         className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-blue-300/25 blur-3xl"

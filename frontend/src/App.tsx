@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PwaUpdateBanner } from "./components/PwaUpdateBanner";
 import { AdminConsolePage } from "./pages/AdminConsolePage";
 import { DesktopSetupPage } from "./pages/DesktopSetupPage";
 import { DevicePairPage } from "./pages/DevicePairPage";
@@ -17,14 +18,19 @@ export default function App() {
     };
   }, []);
 
+  let content = <UserAppShell />;
   if (pathname.startsWith("/admin")) {
-    return <AdminConsolePage />;
+    content = <AdminConsolePage />;
+  } else if (pathname.startsWith("/pair")) {
+    content = <DevicePairPage />;
+  } else if (pathname.startsWith("/setup/desktop")) {
+    content = <DesktopSetupPage />;
   }
-  if (pathname.startsWith("/pair")) {
-    return <DevicePairPage />;
-  }
-  if (pathname.startsWith("/setup/desktop")) {
-    return <DesktopSetupPage />;
-  }
-  return <UserAppShell />;
+
+  return (
+    <>
+      {content}
+      <PwaUpdateBanner />
+    </>
+  );
 }

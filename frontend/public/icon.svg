@@ -1,18 +1,110 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a" />
-      <stop offset="100%" stop-color="#2563eb" />
+    <!-- 极光蓝紫青渐变背景 -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1B4B" />
+      <stop offset="48%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#06B6D4" />
     </linearGradient>
+
+    <!-- 左上角柔光光晕 -->
+    <radialGradient id="glowTopLeft" cx="18%" cy="14%" r="60%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.65" />
+      <stop offset="60%" stop-color="#6366F1" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 右下角青色发光光晕 -->
+    <radialGradient id="glowBottomRight" cx="85%" cy="88%" r="55%">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.7" />
+      <stop offset="55%" stop-color="#06B6D4" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 中心四芒星高光渐变 -->
+    <linearGradient id="starGrad" x1="25%" y1="10%" x2="75%" y2="95%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#F0F9FF" />
+      <stop offset="100%" stop-color="#BAE6FD" />
+    </linearGradient>
+
+    <!-- 环绕轨道渐变 -->
+    <linearGradient id="orbitGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#E0E7FF" stop-opacity="0.12" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.85" />
+    </linearGradient>
+
+    <!-- 柔和立体投影 -->
+    <filter id="softShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.32" />
+    </filter>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)" />
-  <circle cx="64" cy="48" r="18" fill="#ffffff" fill-opacity="0.95" />
-  <path
-    d="M34 96c4-18 18-26 30-26s26 8 30 26"
+
+  <!-- 圆角主底色 -->
+  <rect width="512" height="512" rx="116" fill="url(#bgGrad)" />
+  <rect width="512" height="512" rx="116" fill="url(#glowTopLeft)" />
+  <rect width="512" height="512" rx="116" fill="url(#glowBottomRight)" />
+
+  <!-- 玻璃质感内边框高光 -->
+  <rect
+    x="22"
+    y="22"
+    width="468"
+    height="468"
+    rx="98"
     fill="none"
-    stroke="#ffffff"
-    stroke-width="10"
-    stroke-linecap="round"
+    stroke="#FFFFFF"
+    stroke-opacity="0.22"
+    stroke-width="3"
   />
-  <circle cx="96" cy="34" r="8" fill="#38bdf8" />
+
+  <!-- 倾斜智能守护星环（背弧） -->
+  <g transform="rotate(-24 256 256)">
+    <path
+      d="M 102 256 A 154 62 0 0 1 410 256"
+      fill="none"
+      stroke="#FFFFFF"
+      stroke-opacity="0.22"
+      stroke-width="14"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <!-- 主角：极简立体四芒星（懂事助手 AI 核心符号） -->
+  <g filter="url(#softShadow)">
+    <path
+      d="M 256 96
+         C 264 198, 314 248, 416 256
+         C 314 264, 264 314, 256 416
+         C 248 314, 198 264, 96 256
+         C 198 248, 248 198, 256 96 Z"
+      fill="url(#starGrad)"
+    />
+    <!-- 星芒中心微光核 -->
+    <circle cx="256" cy="256" r="24" fill="#38BDF8" fill-opacity="0.25" />
+    <circle cx="256" cy="256" r="10" fill="#FFFFFF" />
+  </g>
+
+  <!-- 倾斜智能守护星环（前弧 + 发光伴星） -->
+  <g transform="rotate(-24 256 256)">
+    <path
+      d="M 410 256 A 154 62 0 0 1 102 256"
+      fill="none"
+      stroke="url(#orbitGrad)"
+      stroke-width="16"
+      stroke-linecap="round"
+    />
+    <circle cx="404" cy="242" r="16" fill="#67E8F9" fill-opacity="0.35" />
+    <circle cx="404" cy="242" r="9" fill="#FFFFFF" />
+  </g>
+
+  <!-- 右上角灵动小星芒 -->
+  <path
+    d="M 378 106 C 381 128, 388 135, 410 138 C 388 141, 381 148, 378 170 C 375 148, 368 141, 346 138 C 368 135, 375 128, 378 106 Z"
+    fill="#FFFFFF"
+    fill-opacity="0.95"
+  />
+  <!-- 左下角呼吸微光点 -->
+  <circle cx="136" cy="374" r="9" fill="#E0F2FE" fill-opacity="0.82" />
 </svg>
