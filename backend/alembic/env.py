@@ -16,11 +16,16 @@ from app.models import (  # noqa: F401
     AgentTrace,
     CommitmentLedgerVersion,
     ContentHashRecord,
+    DesktopPairingSession,
+    DevicePairRequest,
     Event,
     EventDependency,
     EventReflection,
     EventWorkspaceLink,
     PushSubscription,
+    User,
+    UserDevice,
+    UserIntegration,
     VoiceJob,
 )
 
