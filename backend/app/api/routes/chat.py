@@ -13,7 +13,15 @@ from app.core.notifier import SSE_NOTIFICATION_CHANNEL
 from app.core.redis_lock import ApprovalIdempotencyError, approval_guard, get_redis
 from app.core.security import get_current_user
 from app.schemas.approval import ApprovalResumeRequest
-from app.services.chat_service import format_sse, stream_approval_resume, stream_chat_turn
+from app.services.chat_service import (
+    format_sse,
+    scope_thread_id,
+    stream_approval_resume,
+    stream_chat_turn,
+    verify_approval_ownership,
+)
+
+MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB 上限，防内存与检查点膨胀 DoS
 
 logger = get_logger(__name__)
 
@@ -41,9 +49,13 @@ async def chat_stream(
     image_content_type: str | None = None
 
     if image is not None:
-        image_bytes = await image.read()
+        if image.content_type and not image.content_type.lower().startswith("image/"):
+            raise HTTPException(status_code=400, detail="仅支持上传图片格式文件（PNG/JPG/WebP 等）。")
+        image_bytes = await image.read(MAX_IMAGE_UPLOAD_BYTES + 1)
         if not image_bytes:
             raise HTTPException(status_code=400, detail="上传的图片为空。")
+        if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="上传图片过大，请控制在 10MB 以内。")
         image_filename = image.filename
         image_content_type = image.content_type
 
@@ -64,10 +76,21 @@ async def chat_stream(
 @router.post("/chat/approvals/resume")
 async def resume_approval(
     payload: ApprovalResumeRequest,
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> StreamingResponse:
-    """人工审批恢复接口：严格校验 Redis 分布式幂等锁，防止弱网连点并发重复写入。"""
-    if await approval_guard.is_already_processed(payload.thread_id, payload.checkpoint_id):
+    """人工审批恢复接口：严格校验租户归属权 + Redis 分布式幂等锁，防止越权审批与并发重复写入。"""
+    try:
+        await verify_approval_ownership(
+            thread_id=payload.thread_id,
+            owner_username=current_user,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    scoped_tid = scope_thread_id(current_user, payload.thread_id)
+    if await approval_guard.is_already_processed(scoped_tid, payload.checkpoint_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="该审批单已处理完成，请勿重复提交。",
@@ -75,16 +98,17 @@ async def resume_approval(
 
     async def locked_generator() -> AsyncGenerator[str, None]:
         try:
-            async with approval_guard.acquire(payload.thread_id, payload.checkpoint_id):
+            async with approval_guard.acquire(scoped_tid, payload.checkpoint_id):
                 async for frame in stream_approval_resume(
                     thread_id=payload.thread_id,
+                    owner_username=current_user,
                     decision=payload.decision.value,
                     new_start_time_iso=(
                         payload.new_start_time.isoformat() if payload.new_start_time else None
                     ),
                 ):
                     yield frame
-                await approval_guard.mark_processed(payload.thread_id, payload.checkpoint_id)
+                await approval_guard.mark_processed(scoped_tid, payload.checkpoint_id)
         except ApprovalIdempotencyError as exc:
             yield format_sse("error", {"message": str(exc)})
 
@@ -137,7 +161,7 @@ async def notifications_stream(
                         try:
                             parsed = json.loads(str(raw_data))
                             target_user = parsed.get("target_user")
-                            if target_user and str(target_user) != current_user:
+                            if not target_user or str(target_user) != current_user:
                                 continue
                             event_name = str(parsed.get("event_type") or "notification")
                             yield format_sse(event_name, parsed)
