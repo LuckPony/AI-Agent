@@ -24,6 +24,7 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
     high_authority_guard: "Scope Guard 高权威权限门禁 · 需人工审批",
     dag_cascade: "检测到因果依赖阻塞 · 下游任务预警",
     capacity_overload: "个人带宽超载 (>100%) · 请选择方案 A 或 B",
+    device_action: "对端电脑敏感文件操作 · 需人工审批确认",
   };
 
   return (
@@ -42,6 +43,32 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
       </div>
 
       <p className="mb-2 text-slate-700">{payload.summary}</p>
+
+      {/* 对端电脑敏感文件操作详情 */}
+      {payload.approval_type === "device_action" && payload.device_action && (
+        <div className="mb-2.5 space-y-1 rounded-lg border border-amber-200/80 bg-white/95 p-2.5 text-[11px] text-slate-700">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-500">目标电脑</span>
+            <span className="font-semibold text-slate-900">
+              {payload.device_action.device_name}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-slate-500">执行操作</span>
+            <span className="font-mono font-medium text-blue-600">
+              {payload.device_action.tool}
+            </span>
+          </div>
+          {Object.entries(payload.device_action.args || {}).map(([k, v]) => (
+            <div key={k} className="flex items-start justify-between gap-2">
+              <span className="shrink-0 text-slate-500">{k}</span>
+              <span className="break-all text-right font-mono text-[10px] text-slate-800">
+                {typeof v === "string" ? v : JSON.stringify(v)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* 容量超载 A/B 取舍详情 */}
       {capacity && (
@@ -172,6 +199,17 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
               className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-rose-700 disabled:opacity-50"
             >
               确认授权变更
+            </button>
+          )}
+
+          {payload.approval_type === "device_action" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDecide("approve_device_action")}
+              className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+            >
+              确认在电脑执行
             </button>
           )}
 

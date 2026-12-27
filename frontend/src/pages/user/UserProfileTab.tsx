@@ -169,13 +169,21 @@ export function UserProfileTab({
 
   const handleSavePrefs = async () => {
     const [hhStr, mmStr] = rolloverTime.split(":");
+    const parsedHour = Number.parseInt(hhStr ?? "", 10);
+    const parsedMinute = Number.parseInt(mmStr ?? "", 10);
     setSaving(true);
     try {
       await onSavePreferences({
         display_name: displayName.trim() || profile?.username || "个人工作空间",
         daily_capacity_minutes: Math.max(60, Math.min(960, Math.round(capacityHours * 60))),
-        nightly_rollover_hour: Math.max(0, Math.min(23, Number(hhStr) || 21)),
-        nightly_rollover_minute: Math.max(0, Math.min(59, Number(mmStr) || 30)),
+        nightly_rollover_hour: Math.max(
+          0,
+          Math.min(23, Number.isNaN(parsedHour) ? 21 : parsedHour)
+        ),
+        nightly_rollover_minute: Math.max(
+          0,
+          Math.min(59, Number.isNaN(parsedMinute) ? 30 : parsedMinute)
+        ),
       });
       setShowPrefModal(false);
     } finally {
@@ -250,9 +258,13 @@ export function UserProfileTab({
   };
 
   const copyText = async (key: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      alert("当前环境不支持自动复制，请长按手动复制。");
+    }
   };
 
   const rolloverLabel = `${String(profile?.nightly_rollover_hour ?? 21).padStart(2, "0")}:${String(

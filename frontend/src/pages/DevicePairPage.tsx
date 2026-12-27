@@ -55,13 +55,16 @@ export function DevicePairPage() {
   }, []);
 
   useEffect(() => {
+    setPairInfo(null);
+    setApproved(null);
+    setError(null);
     if (!token) return;
     const urlCode = getUrlPairCode();
     if (urlCode) {
       setCodeInput(urlCode);
       void loadPairInfo(urlCode);
     }
-  }, [token, loadPairInfo]);
+  }, [token, username, loadPairInfo]);
 
   const handleApprove = async () => {
     if (!pairInfo) return;

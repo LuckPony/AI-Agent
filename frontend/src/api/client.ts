@@ -1,5 +1,12 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useAppStore } from "../store/useAppStore";
 import { apiUrl } from "./config";
+
+let registeredQueryClient: QueryClient | null = null;
+
+export function registerQueryClient(client: QueryClient): void {
+  registeredQueryClient = client;
+}
 
 function isAdminPortalPath(): boolean {
   return typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
@@ -18,6 +25,7 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
   const response = await fetch(apiUrl(input), { ...init, headers });
 
   if (response.status === 401) {
+    registeredQueryClient?.clear();
     if (adminPortal) {
       useAppStore.getState().clearAdminAuth();
     } else {
@@ -40,6 +48,7 @@ export async function adminApiFetch(input: string, init: RequestInit = {}): Prom
   const response = await fetch(apiUrl(input), { ...init, headers });
 
   if (response.status === 401) {
+    registeredQueryClient?.clear();
     useAppStore.getState().clearAdminAuth();
     throw new Error("管理员登录状态已失效，请重新登录。");
   }

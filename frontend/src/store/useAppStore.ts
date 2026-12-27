@@ -26,9 +26,11 @@ interface AppState {
   adminUsername: string | null;
   adminDisplayName: string | null;
   messages: ChatMessage[];
+  adminMessages: ChatMessage[];
   showEventsDrawer: boolean;
   showDebugDrawer: boolean;
   notifConnected: boolean;
+  adminNotifConnected: boolean;
 
   setAuth: (token: string, username: string, role?: string, displayName?: string) => void;
   clearAuth: () => void;
@@ -36,9 +38,12 @@ interface AppState {
   clearAdminAuth: () => void;
   addMessage: (message: ChatMessage) => void;
   updateMessage: (id: string, updater: (prev: ChatMessage) => ChatMessage) => void;
+  addAdminMessage: (message: ChatMessage) => void;
+  updateAdminMessage: (id: string, updater: (prev: ChatMessage) => ChatMessage) => void;
   setShowEventsDrawer: (show: boolean) => void;
   setShowDebugDrawer: (show: boolean) => void;
   setNotifConnected: (connected: boolean) => void;
+  setAdminNotifConnected: (connected: boolean) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -50,9 +55,11 @@ export const useAppStore = create<AppState>((set) => ({
   adminUsername: localStorage.getItem(ADMIN_USER_STORAGE_KEY),
   adminDisplayName: localStorage.getItem(ADMIN_DISPLAY_NAME_STORAGE_KEY),
   messages: [WELCOME_MESSAGE],
+  adminMessages: [WELCOME_MESSAGE],
   showEventsDrawer: false,
   showDebugDrawer: false,
   notifConnected: false,
+  adminNotifConnected: false,
 
   setAuth: (token, username, role = "user", displayName = username) => {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
@@ -65,8 +72,6 @@ export const useAppStore = create<AppState>((set) => ({
       role,
       displayName,
       notifConnected: false,
-      showEventsDrawer: false,
-      showDebugDrawer: false,
       messages: [WELCOME_MESSAGE],
     });
   },
@@ -82,8 +87,6 @@ export const useAppStore = create<AppState>((set) => ({
       role: null,
       displayName: null,
       notifConnected: false,
-      showEventsDrawer: false,
-      showDebugDrawer: false,
       messages: [WELCOME_MESSAGE],
     });
   },
@@ -96,10 +99,10 @@ export const useAppStore = create<AppState>((set) => ({
       adminToken: token,
       adminUsername: username,
       adminDisplayName: displayName,
-      notifConnected: false,
+      adminNotifConnected: false,
       showEventsDrawer: false,
       showDebugDrawer: false,
-      messages: [WELCOME_MESSAGE],
+      adminMessages: [WELCOME_MESSAGE],
     });
   },
 
@@ -111,10 +114,10 @@ export const useAppStore = create<AppState>((set) => ({
       adminToken: null,
       adminUsername: null,
       adminDisplayName: null,
-      notifConnected: false,
+      adminNotifConnected: false,
       showEventsDrawer: false,
       showDebugDrawer: false,
-      messages: [WELCOME_MESSAGE],
+      adminMessages: [WELCOME_MESSAGE],
     });
   },
 
@@ -126,7 +129,16 @@ export const useAppStore = create<AppState>((set) => ({
       messages: state.messages.map((m) => (m.id === id ? updater(m) : m)),
     })),
 
+  addAdminMessage: (message) =>
+    set((state) => ({ adminMessages: [...state.adminMessages, message] })),
+
+  updateAdminMessage: (id, updater) =>
+    set((state) => ({
+      adminMessages: state.adminMessages.map((m) => (m.id === id ? updater(m) : m)),
+    })),
+
   setShowEventsDrawer: (show) => set({ showEventsDrawer: show }),
   setShowDebugDrawer: (show) => set({ showDebugDrawer: show }),
   setNotifConnected: (connected) => set({ notifConnected: connected }),
+  setAdminNotifConnected: (connected) => set({ adminNotifConnected: connected }),
 }));
