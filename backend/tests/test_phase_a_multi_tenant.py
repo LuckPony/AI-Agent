@@ -42,8 +42,8 @@ def test_aes_gcm_roundtrip_and_aad_tamper_protection() -> None:
 @pytest.mark.asyncio
 async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClient) -> None:
     suffix = uuid.uuid4().hex[:6]
-    alice_name = f"alice_{suffix}"
-    bob_name = f"bob_{suffix}"
+    alice_name = f"alice_{suffix}@example.com"
+    bob_name = f"bob_{suffix}@example.com"
 
     try:
         # 1. 注册两个独立租户（先签发一次性图形验证码）
@@ -51,8 +51,8 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
         r_a = await client.post(
             "/api/auth/register",
             json={
-                "username": alice_name,
-                "password": "password123",
+                "email": alice_name,
+                "password": "123456",
                 "display_name": "Alice空间",
                 "captcha_id": cap_a_id,
                 "captcha_code": cap_a_code,
@@ -60,22 +60,38 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
         )
         assert r_a.status_code == 201
         tok_a = r_a.json()["access_token"]
+        assert r_a.json()["role"] == "user"
         headers_a = {"Authorization": f"Bearer {tok_a}"}
 
         cap_b_id, _, _, cap_b_code = await create_captcha()
         r_b = await client.post(
             "/api/auth/register",
             json={
-                "username": bob_name,
-                "password": "password456",
-                "display_name": "Bob空间",
+                "email": bob_name,
+                "password": "654321",
+                "display_name": "",
                 "captcha_id": cap_b_id,
                 "captcha_code": cap_b_code,
             },
         )
         assert r_b.status_code == 201
-        tok_b = r_b.json()["access_token"]
+        bob_data = r_b.json()
+        assert bob_data["display_name"].startswith("懂事助手")
+        assert len(bob_data["display_name"]) == len("懂事助手") + 6
+        tok_b = bob_data["access_token"]
         headers_b = {"Authorization": f"Bearer {tok_b}"}
+
+        # 1.1 普通用户可用纯数字密码登录用户端，但严禁从管理员后台入口登录
+        user_login_ok = await client.post(
+            "/api/auth/login",
+            json={"username": alice_name, "password": "123456", "portal": "user"},
+        )
+        assert user_login_ok.status_code == 200
+        user_admin_blocked = await client.post(
+            "/api/auth/login",
+            json={"username": alice_name, "password": "123456", "portal": "admin"},
+        )
+        assert user_admin_blocked.status_code == 403
 
         # 2. 写入 Alice 的日程与防重哈希，验证 Bob 完全不可见且跨租户不可改
         same_hash = compute_content_hash(f"phase-a-shared-text-{suffix}")
@@ -178,14 +194,25 @@ async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -
     assert str(cap_data["image_data_url"]).startswith("data:image/svg+xml;base64,")
     assert "code" not in cap_data
 
-    # 2. 弱密码 / 空密码 / 纯数字 / 纯字母 / 含空格均必须被 422 拦截
+    # 2. 非法邮箱、短密码 / 空密码 / 含空格均必须被 422 拦截
     cap_id, _, _, cap_code = await create_captcha()
-    weak_passwords = ["", "        ", "ab123", "12345678", "abcdefgh", "abc 12345"]
+    bad_email_res = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "not-an-email",
+            "password": "123456",
+            "captcha_id": cap_id,
+            "captcha_code": cap_code,
+        },
+    )
+    assert bad_email_res.status_code == 422
+
+    weak_passwords = ["", "      ", "12345", "ab 1234"]
     for bad_pw in weak_passwords:
         bad_res = await client.post(
             "/api/auth/register",
             json={
-                "username": f"weak_{uuid.uuid4().hex[:6]}",
+                "email": f"weak_{uuid.uuid4().hex[:6]}@example.com",
                 "password": bad_pw,
                 "captcha_id": cap_id,
                 "captcha_code": cap_code,
@@ -196,12 +223,12 @@ async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -
     # 3. 验证码错误返回 400，且同一 captcha_id 在错误尝试后立即作废（防重放爆破）
     one_id, _, _, one_code = await create_captcha()
     wrong_code = "ZZZZ" if one_code != "ZZZZ" else "YYYY"
-    uname = f"guard_{uuid.uuid4().hex[:6]}"
+    uname = f"guard_{uuid.uuid4().hex[:6]}@example.com"
     first_try = await client.post(
         "/api/auth/register",
         json={
-            "username": uname,
-            "password": "StrongPass1",
+            "email": uname,
+            "password": "123456",
             "captcha_id": one_id,
             "captcha_code": wrong_code,
         },
@@ -211,8 +238,8 @@ async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -
     replay_try = await client.post(
         "/api/auth/register",
         json={
-            "username": uname,
-            "password": "StrongPass1",
+            "email": uname,
+            "password": "123456",
             "captcha_id": one_id,
             "captcha_code": one_code,
         },

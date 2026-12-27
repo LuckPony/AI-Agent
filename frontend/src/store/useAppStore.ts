@@ -6,6 +6,10 @@ const USER_STORAGE_KEY = "chief_of_staff_username";
 const ROLE_STORAGE_KEY = "chief_of_staff_role";
 const DISPLAY_NAME_STORAGE_KEY = "chief_of_staff_display_name";
 
+const ADMIN_TOKEN_STORAGE_KEY = "chief_of_staff_admin_token";
+const ADMIN_USER_STORAGE_KEY = "chief_of_staff_admin_username";
+const ADMIN_DISPLAY_NAME_STORAGE_KEY = "chief_of_staff_admin_display_name";
+
 const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
@@ -18,6 +22,9 @@ interface AppState {
   username: string | null;
   role: string | null;
   displayName: string | null;
+  adminToken: string | null;
+  adminUsername: string | null;
+  adminDisplayName: string | null;
   messages: ChatMessage[];
   showEventsDrawer: boolean;
   showDebugDrawer: boolean;
@@ -25,6 +32,8 @@ interface AppState {
 
   setAuth: (token: string, username: string, role?: string, displayName?: string) => void;
   clearAuth: () => void;
+  setAdminAuth: (token: string, username: string, displayName?: string) => void;
+  clearAdminAuth: () => void;
   addMessage: (message: ChatMessage) => void;
   updateMessage: (id: string, updater: (prev: ChatMessage) => ChatMessage) => void;
   setShowEventsDrawer: (show: boolean) => void;
@@ -37,6 +46,9 @@ export const useAppStore = create<AppState>((set) => ({
   username: localStorage.getItem(USER_STORAGE_KEY),
   role: localStorage.getItem(ROLE_STORAGE_KEY),
   displayName: localStorage.getItem(DISPLAY_NAME_STORAGE_KEY),
+  adminToken: localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY),
+  adminUsername: localStorage.getItem(ADMIN_USER_STORAGE_KEY),
+  adminDisplayName: localStorage.getItem(ADMIN_DISPLAY_NAME_STORAGE_KEY),
   messages: [WELCOME_MESSAGE],
   showEventsDrawer: false,
   showDebugDrawer: false,
@@ -47,7 +59,16 @@ export const useAppStore = create<AppState>((set) => ({
     localStorage.setItem(USER_STORAGE_KEY, username);
     localStorage.setItem(ROLE_STORAGE_KEY, role);
     localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, displayName);
-    set({ token, username, role, displayName });
+    set({
+      token,
+      username,
+      role,
+      displayName,
+      notifConnected: false,
+      showEventsDrawer: false,
+      showDebugDrawer: false,
+      messages: [WELCOME_MESSAGE],
+    });
   },
 
   clearAuth: () => {
@@ -60,6 +81,36 @@ export const useAppStore = create<AppState>((set) => ({
       username: null,
       role: null,
       displayName: null,
+      notifConnected: false,
+      showEventsDrawer: false,
+      showDebugDrawer: false,
+      messages: [WELCOME_MESSAGE],
+    });
+  },
+
+  setAdminAuth: (token, username, displayName = username) => {
+    localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token);
+    localStorage.setItem(ADMIN_USER_STORAGE_KEY, username);
+    localStorage.setItem(ADMIN_DISPLAY_NAME_STORAGE_KEY, displayName);
+    set({
+      adminToken: token,
+      adminUsername: username,
+      adminDisplayName: displayName,
+      notifConnected: false,
+      showEventsDrawer: false,
+      showDebugDrawer: false,
+      messages: [WELCOME_MESSAGE],
+    });
+  },
+
+  clearAdminAuth: () => {
+    localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    localStorage.removeItem(ADMIN_USER_STORAGE_KEY);
+    localStorage.removeItem(ADMIN_DISPLAY_NAME_STORAGE_KEY);
+    set({
+      adminToken: null,
+      adminUsername: null,
+      adminDisplayName: null,
       notifConnected: false,
       showEventsDrawer: false,
       showDebugDrawer: false,

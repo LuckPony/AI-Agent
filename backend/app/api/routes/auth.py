@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import secrets
+import string
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +31,13 @@ from app.schemas.auth import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+_DEFAULT_NICKNAME_ALPHABET = string.ascii_letters + string.digits
+
+
+def _generate_default_display_name() -> str:
+    suffix = "".join(secrets.choice(_DEFAULT_NICKNAME_ALPHABET) for _ in range(6))
+    return f"懂事助手{suffix}"
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -71,19 +81,23 @@ async def register(
         )
 
     repo = UserRepository(session)
-    username = payload.username.strip()
-    if await repo.get_by_username(username) is not None:
+    email = payload.username.strip().lower()
+    if (
+        await repo.get_by_username(email) is not None
+        or email == settings.admin_username.strip().lower()
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="该用户名已被注册，请更换用户名或直接登录。",
+            detail="该邮箱已被注册，请直接登录或更换邮箱。",
         )
 
-    role = "admin" if username == settings.admin_username else "user"
+    display_name = payload.display_name.strip() or _generate_default_display_name()
+    # 公共注册入口严格固定为普通用户角色，绝不提权为管理员
     user = await repo.create_user(
-        username=username,
+        username=email,
         password_hash=hash_password(payload.password),
-        display_name=payload.display_name,
-        role=role,
+        display_name=display_name,
+        role="user",
     )
     token, expires_in = create_access_token(subject=user.username, role=user.role)
     return TokenResponse(
@@ -101,25 +115,44 @@ async def login(
     session: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     repo = UserRepository(session)
-    username = payload.username.strip()
-    user = await repo.get_by_username(username)
+    raw_username = payload.username.strip()
+    user = await repo.get_by_username(raw_username)
+    if user is None and "@" in raw_username:
+        user = await repo.get_by_username(raw_username.lower())
+
+    wrong_cred_msg = (
+        "管理员账号或密码错误。"
+        if payload.portal == "admin"
+        else "邮箱或密码错误，请核对后重试。"
+    )
 
     if user is None:
-        if not verify_admin_credentials(username, payload.password):
+        if not verify_admin_credentials(raw_username, payload.password):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="用户名或密码错误。",
+                detail=wrong_cred_msg,
             )
         user = await repo.ensure_admin_user()
     else:
         pw_ok = verify_password(payload.password, user.password_hash)
-        if not pw_ok and username == settings.admin_username:
-            pw_ok = verify_admin_credentials(username, payload.password)
+        if not pw_ok and user.username == settings.admin_username:
+            pw_ok = verify_admin_credentials(raw_username, payload.password)
         if not pw_ok:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="用户名或密码错误。",
+                detail=wrong_cred_msg,
             )
+
+    if payload.portal == "user" and user.role == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="管理员账号请进入「我的 → 开发者管理与调试后台」单独登录。",
+        )
+    if payload.portal == "admin" and user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该账号不是管理员，无权进入开发者后台。",
+        )
 
     token, expires_in = create_access_token(subject=user.username, role=user.role)
     return TokenResponse(

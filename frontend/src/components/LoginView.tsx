@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CalendarClock,
@@ -7,44 +8,34 @@ import {
   EyeOff,
   Loader2,
   Lock,
+  Mail,
   Mic,
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  User,
   UserPlus,
 } from "lucide-react";
 import { fetchCaptcha, login, register } from "../api/chat";
 import { useAppStore } from "../store/useAppStore";
 
-const USERNAME_RE = /^[a-zA-Z0-9_.-]+$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function checkPasswordRules(pw: string) {
-  const hasLength = pw.length >= 8 && pw.length <= 64;
+  const hasLength = pw.length >= 6 && pw.length <= 64;
   const noSpaces = pw.length > 0 && !/\s/.test(pw);
-  const hasLetterAndDigit = /[A-Za-z]/.test(pw) && /\d/.test(pw);
-  const score =
-    (hasLength ? 1 : 0) +
-    (noSpaces ? 1 : 0) +
-    (hasLetterAndDigit ? 1 : 0) +
-    (pw.length >= 12 || /[^A-Za-z0-9\s]/.test(pw) ? 1 : 0);
 
   return {
     hasLength,
     noSpaces,
-    hasLetterAndDigit,
-    allValid: hasLength && noSpaces && hasLetterAndDigit,
-    strength: score >= 4 ? "强" : score >= 3 ? "中" : "弱",
-    strengthColor:
-      score >= 4 ? "bg-emerald-500" : score >= 3 ? "bg-amber-500" : "bg-rose-500",
-    strengthWidth: score >= 4 ? "w-full" : score >= 3 ? "w-2/3" : pw ? "w-1/3" : "w-0",
+    allValid: hasLength && noSpaces,
   };
 }
 
 export function LoginView() {
+  const queryClient = useQueryClient();
   const setAuth = useAppStore((s) => s.setAuth);
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -94,19 +85,19 @@ export function LoginView() {
     e.preventDefault();
     setError(null);
 
-    const trimmedUser = username.trim();
-    if (!trimmedUser) {
-      setError("请输入用户名。");
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail) {
+      setError("请输入邮箱地址。");
       return;
     }
 
     if (mode === "register") {
-      if (trimmedUser.length < 3 || trimmedUser.length > 32 || !USERNAME_RE.test(trimmedUser)) {
-        setError("用户名需为 3~32 位，仅支持字母、数字、下划线、点或短横线。");
+      if (!EMAIL_RE.test(trimmedEmail)) {
+        setError("请输入有效的邮箱地址（如 name@example.com）。");
         return;
       }
       if (!rules.allValid) {
-        setError("请确保密码为 8~64 位、不含空格，且同时包含英文字母和数字。");
+        setError("请确保密码为 6~64 位且不包含空格（支持纯数字）。");
         return;
       }
       if (password !== confirmPassword) {
@@ -126,14 +117,15 @@ export function LoginView() {
     try {
       const data =
         mode === "login"
-          ? await login(trimmedUser, password)
+          ? await login(trimmedEmail, password, "user")
           : await register(
-              trimmedUser,
+              trimmedEmail,
               password,
               displayName.trim(),
               captchaId,
               captchaCode.trim()
             );
+      queryClient.clear();
       setAuth(data.access_token, data.username, data.role, data.display_name);
     } catch (err) {
       setError(err instanceof Error ? err.message : mode === "login" ? "登录失败" : "注册失败");
@@ -251,8 +243,8 @@ export function LoginView() {
             </h1>
             <p className="mt-1 text-xs text-slate-500">
               {mode === "login"
-                ? "登录 AI 首席幕僚，继续管理今日安排"
-                : "完成图形验证与强密码设置，开启独立工作空间"}
+                ? "使用注册邮箱登录，继续管理今日安排"
+                : "使用邮箱注册专属空间，开启跨设备智能助手"}
             </p>
           </div>
 
@@ -283,27 +275,28 @@ export function LoginView() {
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
-            {/* 用户名 */}
+            {/* 邮箱 */}
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-600">用户名</label>
+              <label className="mb-1.5 block text-xs font-medium text-slate-600">邮箱</label>
               <div className="relative">
-                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  autoComplete="username"
-                  placeholder={mode === "login" ? "请输入用户名" : "3~32 位字母 / 数字 / 下划线"}
+                  type="email"
+                  name="user_email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  placeholder="请输入邮箱地址（如 name@example.com）"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10"
                 />
               </div>
             </div>
 
-            {/* 显示昵称（仅注册） */}
+            {/* 显示用户名（仅注册，选填） */}
             {mode === "register" && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-600">
-                  显示昵称 <span className="text-slate-400">（可选）</span>
+                  显示用户名 <span className="text-slate-400">（选填）</span>
                 </label>
                 <div className="relative">
                   <Sparkles className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -311,7 +304,7 @@ export function LoginView() {
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="例如：林同学的日程空间"
+                    placeholder="留空将自动生成「懂事助手×××」"
                     maxLength={64}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10"
                   />
@@ -329,7 +322,7 @@ export function LoginView() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete={mode === "login" ? "current-password" : "new-password"}
-                  placeholder={mode === "login" ? "请输入密码" : "8~64 位，须含英文字母与数字"}
+                  placeholder={mode === "login" ? "请输入密码" : "6~64 位，不含空格（支持纯数字）"}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-10 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10"
                 />
                 <button
@@ -342,36 +335,23 @@ export function LoginView() {
                 </button>
               </div>
 
-              {/* 实时密码强度与规则勾选（仅注册） */}
+              {/* 实时密码规则勾选（仅注册） */}
               {mode === "register" && (
-                <div className="mt-2 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/80">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${rules.strengthColor} ${rules.strengthWidth}`}
-                      />
-                    </div>
-                    <span className="w-6 text-right text-[11px] font-medium text-slate-500">
-                      {password ? rules.strength : ""}
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  {[
+                    { ok: rules.hasLength, label: "6~64 位（支持纯数字）" },
+                    { ok: rules.noSpaces, label: "不含空格" },
+                  ].map((item) => (
+                    <span
+                      key={item.label}
+                      className={`inline-flex items-center gap-1 transition ${
+                        item.ok ? "font-medium text-emerald-600" : "text-slate-400"
+                      }`}
+                    >
+                      <Check className="h-3 w-3" />
+                      {item.label}
                     </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                    {[
-                      { ok: rules.hasLength, label: "8~64 位" },
-                      { ok: rules.noSpaces, label: "不含空格" },
-                      { ok: rules.hasLetterAndDigit, label: "含字母与数字" },
-                    ].map((item) => (
-                      <span
-                        key={item.label}
-                        className={`inline-flex items-center gap-1 transition ${
-                          item.ok ? "font-medium text-emerald-600" : "text-slate-400"
-                        }`}
-                      >
-                        <Check className="h-3 w-3" />
-                        {item.label}
-                      </span>
-                    ))}
-                  </div>
+                  ))}
                 </div>
               )}
             </div>

@@ -64,6 +64,8 @@ export function UserAppShell() {
   const queryClient = useQueryClient();
 
   const token = useAppStore((s) => s.token);
+  const username = useAppStore((s) => s.username);
+  const role = useAppStore((s) => s.role);
   const messages = useAppStore((s) => s.messages);
   const notifConnected = useAppStore((s) => s.notifConnected);
   const addMessage = useAppStore((s) => s.addMessage);
@@ -107,34 +109,41 @@ export function UserAppShell() {
     Map<string, { status: string; transcript: string; errorMessage: string }>
   >(new Map());
 
+  useEffect(() => {
+    if (token && role === "admin") {
+      queryClient.clear();
+      clearAuth();
+    }
+  }, [token, role, queryClient, clearAuth]);
+
   const { data: profile = null, refetch: refetchProfile } = useQuery({
-    queryKey: ["user-profile"],
+    queryKey: ["user-profile", username],
     queryFn: fetchUserProfile,
-    enabled: Boolean(token),
+    enabled: Boolean(token && role !== "admin"),
   });
 
   const { data: events = [] } = useQuery({
-    queryKey: ["events"],
+    queryKey: ["events", username],
     queryFn: fetchEvents,
-    enabled: Boolean(token),
+    enabled: Boolean(token && role !== "admin"),
   });
 
   const { data: weeklyPlan = null } = useQuery({
-    queryKey: ["weekly-plan", weekOffset],
+    queryKey: ["weekly-plan", username, weekOffset],
     queryFn: () => fetchWeeklyPlan(weekOffset),
-    enabled: Boolean(token),
+    enabled: Boolean(token && role !== "admin"),
   });
 
   const { data: monthlyCalendar = null, isFetching: monthlyLoading } = useQuery({
-    queryKey: ["monthly-calendar", monthCursor.year, monthCursor.month],
+    queryKey: ["monthly-calendar", username, monthCursor.year, monthCursor.month],
     queryFn: () => fetchMonthlyCalendar(monthCursor.year, monthCursor.month),
-    enabled: Boolean(token) && activeTab === "weekly",
+    enabled: Boolean(token && role !== "admin") && activeTab === "weekly",
   });
 
   const { data: analytics = null } = useQuery({
-    queryKey: ["weekly-analytics", analyticsWeekOffset],
+    queryKey: ["weekly-analytics", username, analyticsWeekOffset],
     queryFn: () => fetchWeeklyAnalytics(analyticsWeekOffset),
-    enabled: Boolean(token) && activeTab === "analytics",
+    enabled: Boolean(token && role !== "admin") && activeTab === "analytics",
   });
 
   // 处理 GitHub OAuth 授权回跳参数
@@ -790,7 +799,10 @@ export function UserAppShell() {
               }}
               onLaunchSunlogin={handleLaunchSunlogin}
               onOpenReflection={setReflectTarget}
-              onLogout={clearAuth}
+              onLogout={() => {
+                queryClient.clear();
+                clearAuth();
+              }}
             />
           )}
         </div>

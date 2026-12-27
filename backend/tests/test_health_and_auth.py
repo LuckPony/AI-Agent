@@ -30,10 +30,26 @@ async def test_login_and_me_flow(client: AsyncClient) -> None:
         json={"username": settings.admin_username, "password": "wrong-password"},
     )
     assert bad_res.status_code == 401
+    assert "密码错误" in bad_res.json()["detail"]
+
+    # 管理员不可从普通用户入口登录
+    blocked_user_portal = await client.post(
+        "/api/auth/login",
+        json={
+            "username": settings.admin_username,
+            "password": settings.admin_password,
+            "portal": "user",
+        },
+    )
+    assert blocked_user_portal.status_code == 403
 
     login_res = await client.post(
         "/api/auth/login",
-        json={"username": settings.admin_username, "password": settings.admin_password},
+        json={
+            "username": settings.admin_username,
+            "password": settings.admin_password,
+            "portal": "admin",
+        },
     )
     assert login_res.status_code == 200
     token = login_res.json()["access_token"]

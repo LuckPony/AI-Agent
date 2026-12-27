@@ -425,24 +425,22 @@ export function UserProfileTab({
 
         {/* 底部管理与退出 */}
         <section className="space-y-2.5">
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => navigateTo("/admin")}
-              className="flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3.5 text-left shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:bg-slate-50"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-[#111827]">
-                  <SlidersHorizontal className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <div className="text-sm font-medium text-[#111827]">开发者管理与调试后台</div>
-                  <div className="text-[11px] text-[#6B7280]">查看完整追踪日志与系统调试面板</div>
-                </div>
+          <button
+            type="button"
+            onClick={() => navigateTo("/admin")}
+            className="flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3.5 text-left shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:bg-slate-50"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-[#111827]">
+                <SlidersHorizontal className="h-4.5 w-4.5" />
               </div>
-              <ChevronRight className="h-4 w-4 text-[#6B7280]" />
-            </button>
-          )}
+              <div>
+                <div className="text-sm font-medium text-[#111827]">开发者管理与调试后台</div>
+                <div className="text-[11px] text-[#6B7280]">进入开发者模式与人员管理（需单独验证管理员账号）</div>
+              </div>
+            </div>
+            <ChevronRight className="h-4 w-4 text-[#6B7280]" />
+          </button>
 
           <button
             type="button"

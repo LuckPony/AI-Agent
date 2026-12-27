@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
-_LETTER_RE = re.compile(r"[A-Za-z]")
-_DIGIT_RE = re.compile(r"\d")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _SPACE_RE = re.compile(r"\s")
 
 
@@ -18,36 +18,55 @@ class CaptchaResponse(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    portal: Literal["any", "user", "admin"] = "any"
 
     @field_validator("username", "password")
     @classmethod
     def _reject_blank(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("用户名和密码不能为空。")
+            raise ValueError("账号和密码不能为空。")
         return value
 
 
 class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_.-]+$")
-    password: str = Field(min_length=8, max_length=64)
+    username: str = Field(
+        validation_alias=AliasChoices("email", "username"),
+        min_length=5,
+        max_length=64,
+    )
+    password: str = Field(min_length=6, max_length=64)
     display_name: str = Field(default="", max_length=64)
     captcha_id: str = Field(min_length=8, max_length=64)
     captcha_code: str = Field(min_length=4, max_length=8)
 
-    @field_validator("username", "captcha_code", mode="before")
+    @field_validator("username", mode="before")
     @classmethod
-    def _strip_text(cls, value: object) -> object:
+    def _normalize_email(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("captcha_code", mode="before")
+    @classmethod
+    def _strip_captcha(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip()
         return value
 
+    @field_validator("username")
+    @classmethod
+    def _validate_email_format(cls, value: str) -> str:
+        if not _EMAIL_RE.match(value):
+            raise ValueError("请输入有效的邮箱地址（如 name@example.com）。")
+        return value
+
     @field_validator("password")
     @classmethod
-    def _validate_password_strength(cls, value: str) -> str:
+    def _validate_password_policy(cls, value: str) -> str:
         if _SPACE_RE.search(value):
             raise ValueError("密码不能包含空格或空白字符。")
-        if not (_LETTER_RE.search(value) and _DIGIT_RE.search(value)):
-            raise ValueError("密码必须同时包含英文字母和数字。")
+        if not value.strip():
+            raise ValueError("密码不能为空。")
         return value
 
 

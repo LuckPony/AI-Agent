@@ -46,15 +46,6 @@ export function formatFriendlyHttpError(
   if (status === 502 || status === 503 || status === 504 || isHtml) {
     return "服务正在启动或暂时繁忙，请稍等几秒后重试一下。";
   }
-  if (status === 401) {
-    return "登录状态已失效，请重新登录。";
-  }
-  if (status === 403) {
-    return "当前账号暂不支持该操作。";
-  }
-  if (status >= 500) {
-    return "服务器处理时遇到了一点小问题，请稍后重试。";
-  }
 
   if (cleaned) {
     try {
@@ -72,10 +63,20 @@ export function formatFriendlyHttpError(
         return parsed.message.trim();
       }
     } catch {
-      if (cleaned.length <= 160) {
+      if (status < 500 && cleaned.length <= 160) {
         return cleaned;
       }
     }
+  }
+
+  if (status === 401) {
+    return "登录状态已失效，请重新登录。";
+  }
+  if (status === 403) {
+    return "当前账号暂不支持该操作。";
+  }
+  if (status >= 500) {
+    return "服务器处理时遇到了一点小问题，请稍后重试。";
   }
   return fallback;
 }
@@ -85,11 +86,15 @@ async function readFriendlyError(res: Response, fallback: string): Promise<strin
   return formatFriendlyHttpError(res.status, text, fallback);
 }
 
-export async function login(username: string, password: string): Promise<TokenResponse> {
+export async function login(
+  username: string,
+  password: string,
+  portal: "user" | "admin" = "user"
+): Promise<TokenResponse> {
   const res = await fetch(apiUrl("/api/auth/login"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, portal }),
   });
 
   if (!res.ok) {
@@ -110,7 +115,7 @@ export async function fetchCaptcha(): Promise<CaptchaResponse> {
 }
 
 export async function register(
-  username: string,
+  email: string,
   password: string,
   displayName: string,
   captchaId: string,
@@ -120,7 +125,8 @@ export async function register(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      username,
+      email,
+      username: email,
       password,
       display_name: displayName,
       captcha_id: captchaId,
