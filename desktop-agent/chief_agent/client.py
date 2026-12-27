@@ -10,11 +10,13 @@ from typing import Any
 import httpx
 import websockets
 
+from chief_agent import __version__
 from chief_agent.config import AgentConfig, get_host_metadata
 from chief_agent.tools import ALL_CAPABILITIES, execute_tool
 
 StatusCallback = Callable[[str, str], None]
 NotifyCallback = Callable[[str, str], None]
+ExitCallback = Callable[[], None]
 
 
 class DesktopAgentRuntime:
@@ -26,10 +28,12 @@ class DesktopAgentRuntime:
         *,
         on_status: StatusCallback | None = None,
         on_notify: NotifyCallback | None = None,
+        on_update_exit: ExitCallback | None = None,
     ) -> None:
         self.config = config
         self._on_status = on_status
         self._on_notify = on_notify
+        self._on_update_exit = on_update_exit
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._stop_event: asyncio.Event | None = None
@@ -194,6 +198,12 @@ class DesktopAgentRuntime:
         except Exception:
             pass
 
+        if tool == "self_update" and ok and data.get("restarting"):
+            await asyncio.sleep(0.4)
+            self.stop()
+            if self._on_update_exit:
+                self._on_update_exit()
+
     async def _main_loop(self) -> None:
         assert self._stop_event is not None and self._reconnect_event is not None
         backoff = 2
@@ -224,6 +234,7 @@ class DesktopAgentRuntime:
                                 "os_info": os_info,
                                 "capabilities": ALL_CAPABILITIES,
                                 "allowed_dirs": self.config.allowed_dirs,
+                                "agent_version": __version__,
                             },
                             ensure_ascii=False,
                         )
@@ -252,6 +263,7 @@ class DesktopAgentRuntime:
                                         {
                                             "type": "heartbeat",
                                             "allowed_dirs": self.config.allowed_dirs,
+                                            "agent_version": __version__,
                                         },
                                         ensure_ascii=False,
                                     )
