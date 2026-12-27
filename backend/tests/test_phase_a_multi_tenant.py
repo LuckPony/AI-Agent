@@ -44,12 +44,14 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
     suffix = uuid.uuid4().hex[:6]
     alice_name = f"alice_{suffix}@example.com"
     bob_name = f"bob_{suffix}@example.com"
+    reg_headers = {"X-Real-IP": f"test-tenant-{suffix}"}
 
     try:
         # 1. 注册两个独立租户（先签发一次性图形验证码）
         cap_a_id, _, _, cap_a_code = await create_captcha()
         r_a = await client.post(
             "/api/auth/register",
+            headers=reg_headers,
             json={
                 "email": alice_name,
                 "password": "123456",
@@ -66,6 +68,7 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
         cap_b_id, _, _, cap_b_code = await create_captcha()
         r_b = await client.post(
             "/api/auth/register",
+            headers=reg_headers,
             json={
                 "email": bob_name,
                 "password": "654321",
@@ -223,9 +226,12 @@ async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -
     # 3. 验证码错误返回 400，且同一 captcha_id 在错误尝试后立即作废（防重放爆破）
     one_id, _, _, one_code = await create_captcha()
     wrong_code = "ZZZZ" if one_code != "ZZZZ" else "YYYY"
-    uname = f"guard_{uuid.uuid4().hex[:6]}@example.com"
+    guard_suffix = uuid.uuid4().hex[:6]
+    guard_headers = {"X-Real-IP": f"test-guard-{guard_suffix}"}
+    uname = f"guard_{guard_suffix}@example.com"
     first_try = await client.post(
         "/api/auth/register",
+        headers=guard_headers,
         json={
             "email": uname,
             "password": "123456",
@@ -237,6 +243,7 @@ async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -
 
     replay_try = await client.post(
         "/api/auth/register",
+        headers=guard_headers,
         json={
             "email": uname,
             "password": "123456",

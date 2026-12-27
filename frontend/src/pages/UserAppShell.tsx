@@ -74,7 +74,10 @@ export function UserAppShell() {
   const clearAuth = useAppStore((s) => s.clearAuth);
 
   const [activeTab, setActiveTab] = useState<UserTabKey>("chat");
-  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<{
+    type: "success" | "warning" | "error";
+    text: string;
+  } | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
   const [monthCursor, setMonthCursor] = useState(() => {
     const now = new Date();
@@ -152,24 +155,45 @@ export function UserAppShell() {
     const tabParam = params.get("tab");
     const githubParam = params.get("github");
     const loginParam = params.get("login");
+    const reasonParam = params.get("reason");
 
     if (tabParam === "profile") {
       setActiveTab("profile");
     }
     if (githubParam) {
+      setActiveTab("profile");
       if (githubParam === "connected") {
-        setOauthNotice(
-          loginParam ? `GitHub 授权成功，已连接 @${loginParam}` : "GitHub 授权成功！"
-        );
+        setOauthNotice({
+          type: "success",
+          text: loginParam
+            ? `GitHub 绑定成功，当前已关联 @${loginParam}`
+            : "GitHub 绑定成功，状态已更新！",
+        });
+        void queryClient.invalidateQueries({ queryKey: ["user-profile"] });
         void refetchProfile();
       } else if (githubParam === "cancelled") {
-        setOauthNotice("你已取消 GitHub 授权。");
+        setOauthNotice({
+          type: "warning",
+          text: "你已取消本次 GitHub 授权。",
+        });
       } else {
-        setOauthNotice("GitHub 授权未完成，请稍后重试。");
+        const reasonMap: Record<string, string> = {
+          invalid_state: "授权链接已过期或校验失败，请重新点击授权。",
+          not_configured: "服务端尚未配置 GitHub OAuth 应用，可改用个人访问令牌绑定。",
+          user_not_found: "未找到对应的用户账号，请重新登录后再试。",
+          token_exchange_failed: "GitHub 授权码换取令牌失败，请重新发起授权。",
+          network_error: "服务器连接 GitHub 失败或超时，请稍后再试或使用个人访问令牌。",
+        };
+        setOauthNotice({
+          type: "error",
+          text:
+            (reasonParam && reasonMap[reasonParam]) ||
+            "GitHub 授权未完成，请稍后重试。",
+        });
       }
       window.history.replaceState({}, "", "/");
     }
-  }, [refetchProfile]);
+  }, [queryClient, refetchProfile]);
 
   const invalidateScheduleQueries = () => {
     queryClient.invalidateQueries({ queryKey: ["events"] });

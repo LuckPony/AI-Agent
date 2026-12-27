@@ -13,6 +13,7 @@ class EventAction(StrEnum):
     UPDATE = "update"
     CANCEL = "cancel"
     QUERY = "query"
+    WORKSPACE_QUERY = "workspace_query"
     IGNORE = "ignore"
 
 
@@ -54,7 +55,7 @@ class ParsedIntentPayload(BaseModel):
         if not isinstance(data, dict):
             return data
         copied = dict(data)
-        if copied.get("action") in {"ignore", "query"}:
+        if copied.get("action") in {"ignore", "query", "workspace_query"}:
             est = copied.get("estimated_minutes")
             if est is None or (isinstance(est, int) and est < 5):
                 copied["estimated_minutes"] = 60

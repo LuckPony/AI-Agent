@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertCircle,
   Bell,
   BellRing,
   BookOpen,
@@ -22,10 +23,12 @@ import {
   SlidersHorizontal,
   Smartphone,
   Terminal,
+  Unlink,
   X,
 } from "lucide-react";
 import {
   createDesktopPairingCode,
+  deleteIntegration,
   startGithubOAuth,
   upsertIntegration,
 } from "../../api/chat";
@@ -53,7 +56,7 @@ function getInitialNotifPermission(): NotifPermState {
 interface UserProfileTabProps {
   profile: UserProfileSettings | null;
   events: EventRecord[];
-  oauthNotice: string | null;
+  oauthNotice: { type: "success" | "warning" | "error"; text: string } | null;
   onDismissOauthNotice: () => void;
   onRefreshProfile: () => void;
   onSavePreferences: (payload: {
@@ -95,6 +98,8 @@ export function UserProfileTab({
   const [ghOAuthInfo, setGhOAuthInfo] = useState<GithubOAuthStartResponse | null>(null);
   const [showManualGhToken, setShowManualGhToken] = useState(false);
   const [showAdminOAuthGuide, setShowAdminOAuthGuide] = useState(false);
+  const [unbindingGh, setUnbindingGh] = useState(false);
+  const [confirmUnbindGh, setConfirmUnbindGh] = useState(false);
 
   const [notifPermission, setNotifPermission] = useState<NotifPermState>(
     getInitialNotifPermission
@@ -124,6 +129,7 @@ export function UserProfileTab({
     setGhToken("");
     setShowManualGhToken(false);
     setShowAdminOAuthGuide(false);
+    setConfirmUnbindGh(false);
     setShowGithubModal(true);
     setGhOAuthLoading(true);
     try {
@@ -133,6 +139,20 @@ export function UserProfileTab({
       setGhOAuthInfo(null);
     } finally {
       setGhOAuthLoading(false);
+    }
+  };
+
+  const handleUnbindGithub = async () => {
+    setUnbindingGh(true);
+    try {
+      await deleteIntegration("github");
+      setConfirmUnbindGh(false);
+      setShowGithubModal(false);
+      onRefreshProfile();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "解除绑定失败");
+    } finally {
+      setUnbindingGh(false);
     }
   };
 
@@ -241,12 +261,28 @@ export function UserProfileTab({
     <div className="flex h-full flex-col bg-[#F7F8FA]">
       <main className="flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-5">
         {oauthNotice && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+          <div
+            className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-medium ${
+              oauthNotice.type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : oauthNotice.type === "warning"
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-rose-200 bg-rose-50 text-rose-700"
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
-              <span>{oauthNotice}</span>
+              {oauthNotice.type === "success" ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
+              ) : (
+                <AlertCircle
+                  className={`h-4 w-4 shrink-0 ${
+                    oauthNotice.type === "warning" ? "text-amber-500" : "text-rose-500"
+                  }`}
+                />
+              )}
+              <span>{oauthNotice.text}</span>
             </div>
-            <button type="button" onClick={onDismissOauthNotice} className="text-emerald-700">
+            <button type="button" onClick={onDismissOauthNotice} className="opacity-70 hover:opacity-100">
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -303,14 +339,23 @@ export function UserProfileTab({
                 </div>
               </div>
               <span
-                className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                   ghInt?.configured
                     ? "bg-emerald-50 text-[#10B981]"
                     : "bg-slate-100 text-[#6B7280]"
                 }`}
               >
-                {ghInt?.configured ? "已连接" : "去绑定"}
-                <ChevronRight className="h-3 w-3" />
+                {ghInt?.configured ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3" />
+                    已绑定
+                  </>
+                ) : (
+                  <>
+                    去绑定
+                    <ChevronRight className="h-3 w-3" />
+                  </>
+                )}
               </span>
             </button>
 
@@ -674,21 +719,82 @@ export function UserProfileTab({
             {ghOAuthLoading ? (
               <div className="flex items-center justify-center py-6 text-xs text-[#6B7280]">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#2563EB]" />
-                正在加载授权方式...
+                正在加载授权状态...
+              </div>
+            ) : ghInt?.configured ? (
+              <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
+                    <span>已绑定 GitHub</span>
+                  </div>
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                    {ghInt.config?.auth_mode === "oauth" ? "OAuth 授权" : "访问令牌"}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-emerald-800">
+                  {ghLogin
+                    ? `当前账号：@${ghLogin}`
+                    : ghInt.secret_mask
+                    ? `已安全保存令牌：${ghInt.secret_mask}`
+                    : "已关联默认仓库"}
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {confirmUnbindGh ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={unbindingGh}
+                        onClick={() => void handleUnbindGithub()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                      >
+                        {unbindingGh && <Loader2 className="h-3 w-3 animate-spin" />}
+                        确认解除绑定
+                      </button>
+                      <button
+                        type="button"
+                        disabled={unbindingGh}
+                        onClick={() => setConfirmUnbindGh(false)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600"
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUnbindGh(true)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        <Unlink className="h-3.5 w-3.5" />
+                        解除绑定
+                      </button>
+                      {ghOAuthInfo?.oauth_configured && ghOAuthInfo.authorize_url && (
+                        <a
+                          href={ghOAuthInfo.authorize_url}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 underline-offset-2 hover:underline"
+                        >
+                          重新授权 / 切换账号
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             ) : ghOAuthInfo?.oauth_configured && ghOAuthInfo.authorize_url ? (
               <div className="mb-4 rounded-2xl border border-slate-200 bg-[#F7F8FA] p-3.5">
                 <p className="text-xs leading-relaxed text-[#374151]">
-                  {ghLogin
-                    ? `当前已授权账号 @${ghLogin}，如需切换账号可重新前往授权。`
-                    : "点击下方按钮将前往 GitHub 官方页面完成授权，授权成功后会自动返回本页面。"}
+                  点击下方按钮将前往 GitHub 官方页面完成授权，授权成功后会自动返回本页面并显示「已绑定」。
                 </p>
                 <a
                   href={ghOAuthInfo.authorize_url}
                   className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#111827] py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
                 >
                   <Github className="h-4 w-4" />
-                  <span>{ghLogin ? "重新前往 GitHub 授权" : "前往 GitHub 一键授权"}</span>
+                  <span>前往 GitHub 一键授权</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </div>
@@ -809,7 +915,7 @@ export function UserProfileTab({
               onClick={handleSaveGithub}
               className="mt-4 w-full rounded-xl bg-[#2563EB] py-2.5 text-sm font-medium text-white disabled:opacity-50"
             >
-              {saving ? "保存中..." : "保存绑定"}
+              {saving ? "保存中..." : ghInt?.configured ? "保存仓库设置" : "保存绑定"}
             </button>
           </div>
         </div>

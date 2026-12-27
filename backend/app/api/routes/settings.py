@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.logging import get_logger
 from app.core.security import get_current_user, hash_password
 from app.models.user import User, UserIntegration
 from app.repositories.user_repo import (
@@ -30,6 +31,8 @@ from app.schemas.settings import (
     UserProfileSettingsResponse,
     UserProfileUpdateRequest,
 )
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["settings-phase-a"])
 
@@ -272,20 +275,28 @@ async def github_oauth_callback(
 ) -> RedirectResponse:
     """GitHub OAuth 授权回调：校验 state、换取 access_token 并加密写入当前租户配置。"""
     if error:
+        logger.warning("github_oauth_cancelled", oauth_error=error)
         return _profile_redirect({"github": "cancelled"})
 
     user_id = _parse_github_oauth_state(state)
     if user_id is None or not code.strip():
+        logger.warning(
+            "github_oauth_invalid_state",
+            has_code=bool(code.strip()),
+            state_valid=user_id is not None,
+        )
         return _profile_redirect({"github": "error", "reason": "invalid_state"})
 
     client_id = settings.github_oauth_client_id.strip()
     client_secret = settings.github_oauth_client_secret.strip()
     callback_url = settings.github_oauth_redirect_uri.strip()
     if not client_id or not client_secret:
+        logger.warning("github_oauth_not_configured")
         return _profile_redirect({"github": "error", "reason": "not_configured"})
 
     user = await UserRepository(session).get_by_id(user_id)
     if user is None:
+        logger.warning("github_oauth_user_not_found", user_id=str(user_id))
         return _profile_redirect({"github": "error", "reason": "user_not_found"})
 
     try:
@@ -304,6 +315,12 @@ async def github_oauth_callback(
             token_data: dict[str, Any] = token_resp.json()
             access_token = str(token_data.get("access_token") or "").strip()
             if not access_token:
+                logger.warning(
+                    "github_oauth_token_exchange_failed",
+                    user_id=str(user.id),
+                    gh_error=str(token_data.get("error") or ""),
+                    gh_error_desc=str(token_data.get("error_description") or ""),
+                )
                 return _profile_redirect({"github": "error", "reason": "token_exchange_failed"})
 
             gh_login = ""
@@ -319,7 +336,18 @@ async def github_oauth_callback(
                 gh_profile: dict[str, Any] = user_resp.json()
                 gh_login = str(gh_profile.get("login") or "").strip()
                 gh_avatar = str(gh_profile.get("avatar_url") or "").strip()
-    except Exception:
+            else:
+                logger.warning(
+                    "github_oauth_user_fetch_failed",
+                    user_id=str(user.id),
+                    status_code=user_resp.status_code,
+                )
+    except Exception as exc:
+        logger.warning(
+            "github_oauth_network_error",
+            user_id=str(user.id),
+            error=str(exc),
+        )
         return _profile_redirect({"github": "error", "reason": "network_error"})
 
     int_repo = IntegrationRepository(session)

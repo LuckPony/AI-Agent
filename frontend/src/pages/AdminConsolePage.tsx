@@ -82,6 +82,7 @@ const NODE_LABELS: Record<string, string> = {
   dedup_node: "SHA-256 入口幂等防重检查...",
   route_node: "前置噪音剪枝与意图分流...",
   query_node: "经 calendar-ledger-mcp 查询周计划...",
+  workspace_query_node: "查询租户 GitHub 绑定状态与 Commit 记录...",
   knowledge_recall_node: "经 knowledge-mcp 检索 pgvector 历史复盘...",
   device_probe_node: "经 device-probe-mcp 执行只读巡检/白名单校验...",
   analytics_node: "计算个人容量负载、工时校准与周报草稿...",

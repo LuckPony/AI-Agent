@@ -23,6 +23,7 @@ async def test_admin_user_management_and_reset_password(client: AsyncClient) -> 
         cap_id, _, _, cap_code = await create_captcha()
         reg_res = await client.post(
             "/api/auth/register",
+            headers={"X-Real-IP": f"test-admin-{suffix}"},
             json={
                 "email": email,
                 "password": old_pw,

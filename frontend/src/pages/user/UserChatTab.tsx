@@ -34,6 +34,7 @@ const USER_NODE_LABELS: Record<string, string> = {
   dedup_node: "正在核对是否重复...",
   route_node: "理解你的意图...",
   query_node: "正在查看你的日程...",
+  workspace_query_node: "正在查看 GitHub 绑定与提交记录...",
   knowledge_recall_node: "回忆上次复盘记录...",
   device_probe_node: "正在查看实验电脑状态...",
   analytics_node: "整理本周负荷与周报...",

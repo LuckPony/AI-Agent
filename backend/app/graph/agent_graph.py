@@ -45,6 +45,7 @@ from app.services.analytics_service import (
 )
 from app.services.calendar_service import get_sunday_week_bounds
 from app.services.communication_service import generate_communication_draft
+from app.services.github_query_service import query_user_github_status_and_commits
 from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
@@ -57,10 +58,11 @@ SYSTEM_PROMPT_TEMPLATE = """你是用户的私人日程与任务语义解析引�
 {calendar_table}
 
 必须包含全部键（不可遗漏 "action"）：
-{{"action":"create|update|cancel|query|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"query_scope":null,"reply_hint":null,"reason":""}}
+{{"action":"create|update|cancel|query|workspace_query|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"query_scope":null,"reply_hint":null,"reason":""}}
 
 判定规则：
 - action:
+  * "workspace_query": 用户在询问 GitHub 绑定状态、是否关联了 GitHub、今天或本周 commit / 代码提交次数或记录。
   * "query": 用户在询问日程安排、任务是否完成、还剩哪些待办、某天忙不忙或进度情况（此时设置 query_scope 为 "today"|"tomorrow"|"week"|"next_week"|"last_week"|"unfinished" 之一）。
   * "create": 明确未来日程、DDL、或无具体时间的待办事项。
   * "update": 明确要求修改/推迟/改期已有日程；"cancel": 明确取消已有日程。
@@ -117,6 +119,15 @@ _DEVICE_PROBE_PATTERNS = re.compile(
 _DEVICE_PROBE_BLOCK_SIGNALS = re.compile(
     r"(明天|明日|后天|大后天|今晚|下周|下个?周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消|检修|断电)"
 )
+_WORKSPACE_QUERY_PATTERNS = re.compile(
+    r"(?:(?:绑定|关联|连接).{0,6}github|github.{0,8}(?:绑定|关联|连接|状态|连上|连好)"
+    r"|(?:今天|今日|本周|这周|一周|近\s*7\s*天|最近).{0,8}(?:commit|提交).{0,8}(?:多少|几次|几条|了吗|没有|记录|次数|代码)"
+    r"|commit.{0,6}(?:多少|几次|几条|记录|统计|次数))",
+    re.IGNORECASE,
+)
+_WORKSPACE_QUERY_BLOCK_SIGNALS = re.compile(
+    r"(明天|明日|后天|大后天|今晚|下周|下个?周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
+)
 _LAUNCH_INTENT_RE = re.compile(r"(?:打开|启动|唤起|运行)", re.IGNORECASE)
 _NOISE_PATTERNS = re.compile(
     r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
@@ -163,6 +174,16 @@ def _is_device_probe(text: str) -> bool:
     normalized = _strip_query_text(text)
     return bool(_DEVICE_PROBE_PATTERNS.search(normalized)) and not bool(
         _DEVICE_PROBE_BLOCK_SIGNALS.search(normalized)
+    )
+
+
+def _is_workspace_query(text: str) -> bool:
+    """精确率优先的 GitHub 绑定状态与 Commit 次数查询判定（避免误杀未来提交代码日程）。"""
+    normalized = _strip_query_text(text)
+    if not normalized:
+        return False
+    return bool(_WORKSPACE_QUERY_PATTERNS.search(normalized)) and not bool(
+        _WORKSPACE_QUERY_BLOCK_SIGNALS.search(normalized)
     )
 
 
@@ -301,6 +322,13 @@ async def _probe_device_via_mcp(
 
 async def _launch_app_via_mcp(app: str, reason: str) -> tuple[dict[str, Any], dict[str, Any]]:
     return await mcp_client.launch_whitelisted_app(app=app, reason=reason)
+
+
+async def _query_user_github_workspace(
+    owner_username: str,
+    query_text: str,
+) -> dict[str, Any]:
+    return await query_user_github_status_and_commits(owner_username, query_text)
 
 
 async def _find_overlapping_events(
@@ -483,6 +511,8 @@ async def route_node(state: AgentState) -> AgentState:
             route_intent = "analytics_report"
         elif _is_knowledge_recall(user_text):
             route_intent = "recall_knowledge"
+        elif _is_workspace_query(user_text):
+            route_intent = "workspace_query"
         elif _is_query_schedule(user_text):
             route_intent = "query_schedule"
         elif _NOISE_PATTERNS.search(user_text) and not _EVENT_SIGNALS.search(user_text):
@@ -515,6 +545,8 @@ def route_after_router(state: AgentState) -> str:
         return "reply_node"
     if intent == "query_schedule":
         return "query_node"
+    if intent == "workspace_query":
+        return "workspace_query_node"
     if intent == "recall_knowledge":
         return "knowledge_recall_node"
     if intent == "device_probe":
@@ -632,6 +664,34 @@ async def query_node(state: AgentState) -> AgentState:
         "mcp_calls": mcp_calls,
         "is_valid": True,
         "final_action": "query_schedule",
+        "prompt_tokens": int(state.get("prompt_tokens") or 0),
+        "completion_tokens": int(state.get("completion_tokens") or 0),
+        "total_tokens": int(state.get("total_tokens") or 0),
+        "context_watermark_ratio": float(state.get("context_watermark_ratio") or 0.0),
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+async def workspace_query_node(state: AgentState) -> AgentState:
+    """个人 GitHub 绑定状态与今日/本周 Commit 统计查询分支（严格按租户隔离）。"""
+    t0 = time.perf_counter()
+    owner = state.get("owner_username") or "admin"
+    user_text = (state.get("user_text") or "").strip()
+
+    ws_payload = await _query_user_github_workspace(owner, user_text)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["workspace_query_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("workspace_query_node")
+
+    return {
+        "route_intent": "workspace_query",
+        "workspace_query_payload": ws_payload,
+        "is_valid": True,
+        "final_action": "workspace_query",
         "prompt_tokens": int(state.get("prompt_tokens") or 0),
         "completion_tokens": int(state.get("completion_tokens") or 0),
         "total_tokens": int(state.get("total_tokens") or 0),
@@ -922,6 +982,8 @@ def route_after_validate(state: AgentState) -> str:
         intent = state.get("validated_intent") or {}
         if intent.get("action") == EventAction.QUERY.value:
             return "query_node"
+        if intent.get("action") == EventAction.WORKSPACE_QUERY.value:
+            return "workspace_query_node"
         return "guard_and_conflict_node"
 
     retry_count = int(state.get("retry_count") or 0)
@@ -1386,6 +1448,51 @@ async def reply_node(state: AgentState) -> AgentState:
                 f"- 偏满天数：**{overloaded}** 天（每日建议上限 {cap_hours} 小时）\n"
                 f"- 节奏建议：{cal.get('pacing_advice', '样本还不多，继续记录几天后会越来越准')}"
             )
+    elif route_intent == "workspace_query":
+        final_action = "workspace_query"
+        ws = state.get("workspace_query_payload") or {}
+        bound = bool(ws.get("bound"))
+        scope = str(ws.get("scope") or "status")
+        since_label = str(ws.get("since_label") or "今天")
+        gh_login = str(ws.get("github_login") or "").strip()
+        repo = str(ws.get("repo") or "").strip()
+        ws_error = ws.get("error")
+
+        if not bound:
+            reply = (
+                "你还没有绑定 GitHub 账号哦。\n"
+                "前往底栏 **「我的 → GitHub 代码关联」** 完成授权或填入个人访问令牌后，"
+                "就可以直接问我今天的 commit 次数和代码进展啦！"
+            )
+        elif ws_error:
+            reply = f"检测到你已绑定 GitHub{f'（@{gh_login}）' if gh_login else ''}，但本次查询遇到问题：{ws_error}"
+        elif scope == "status":
+            parts = [
+                "你已经成功绑定 GitHub 啦！",
+                f"- 绑定账号：{f'**@{gh_login}**' if gh_login else '已保存访问令牌'}",
+            ]
+            if repo:
+                parts.append(f"- 默认追踪仓库：`{repo}`")
+            parts.append("你可以直接问我「我今天 commit 了多少次」或「本周提交了多少代码」。")
+            reply = "\n".join(parts)
+        else:
+            count = int(ws.get("commit_count") or 0)
+            commits = list(ws.get("commits") or [])
+            who = f"@{gh_login}" if gh_login else (repo or "当前账号")
+            if count == 0:
+                reply = (
+                    f"{since_label}暂未在 GitHub（{who}）检测到新的 commit 记录。"
+                    + (f"\n- 当前查询仓库：`{repo}`" if repo else "")
+                )
+            else:
+                lines = [f"{since_label}你在 GitHub（{who}）共有 **{count}** 次 commit："]
+                for idx, c in enumerate(commits[:5], 1):
+                    sha = f"`{c['sha']}` " if c.get("sha") else ""
+                    rname = f"（{c['repo']}）" if c.get("repo") else ""
+                    lines.append(f"{idx}. {sha}{c.get('message', '')}{rname}")
+                if count > 5:
+                    lines.append(f"...其余 {count - 5} 条提交未全部展开。")
+                reply = "\n".join(lines)
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
@@ -1540,6 +1647,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("dedup_node", dedup_node)
     builder.add_node("route_node", route_node)
     builder.add_node("query_node", query_node)
+    builder.add_node("workspace_query_node", workspace_query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
     builder.add_node("device_probe_node", device_probe_node)
     builder.add_node("analytics_node", analytics_node)
@@ -1562,6 +1670,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         {
             "reply_node": "reply_node",
             "query_node": "query_node",
+            "workspace_query_node": "workspace_query_node",
             "knowledge_recall_node": "knowledge_recall_node",
             "device_probe_node": "device_probe_node",
             "analytics_node": "analytics_node",
@@ -1569,6 +1678,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         },
     )
     builder.add_edge("query_node", "reply_node")
+    builder.add_edge("workspace_query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
     builder.add_edge("device_probe_node", "reply_node")
     builder.add_edge("analytics_node", "reply_node")
@@ -1579,6 +1689,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         {
             "guard_and_conflict_node": "guard_and_conflict_node",
             "query_node": "query_node",
+            "workspace_query_node": "workspace_query_node",
             "parse_node": "parse_node",
             "reply_node": "reply_node",
         },
