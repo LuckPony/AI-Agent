@@ -9,6 +9,7 @@ import {
   Cpu,
   FileText,
   GitCommitHorizontal,
+  HelpCircle,
   History,
   ImagePlus,
   Keyboard,
@@ -25,6 +26,7 @@ import { BriefingCard } from "../../components/BriefingCard";
 import { DeviceProbeCard } from "../../components/DeviceProbeCard";
 import { DraftCopyBox } from "../../components/DraftCopyBox";
 import { KnowledgeRecallCard } from "../../components/KnowledgeRecallCard";
+import { PwaInstallGuideModal } from "../../components/PwaInstallGuideModal";
 import { RichText } from "../../components/RichText";
 import { RolloverCard } from "../../components/RolloverCard";
 import type {
@@ -197,6 +199,7 @@ export function UserChatTab({
   const [isCancellingVoice, setIsCancellingVoice] = useState(false);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [showPwaGuide, setShowPwaGuide] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -310,14 +313,24 @@ export function UserChatTab({
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenRollover}
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
-          title="查看今日未完成提醒"
-        >
-          <Bell className="h-4.5 w-4.5" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPwaGuide(true)}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
+            title="帮助：如何添加到手机桌面"
+          >
+            <HelpCircle className="h-4.5 w-4.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenRollover}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
+            title="查看今日未完成提醒"
+          >
+            <Bell className="h-4.5 w-4.5" />
+          </button>
+        </div>
       </header>
 
       {/* 对话流 */}
@@ -873,6 +886,8 @@ export function UserChatTab({
           )}
         </form>
       </div>
+
+      <PwaInstallGuideModal open={showPwaGuide} onClose={() => setShowPwaGuide(false)} />
     </div>
   );
 }
