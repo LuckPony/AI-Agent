@@ -1,3 +1,9 @@
+export interface CaptchaResponse {
+  captcha_id: string;
+  image_data_url: string;
+  expires_in: number;
+}
+
 export interface TokenResponse {
   access_token: string;
   token_type: string;

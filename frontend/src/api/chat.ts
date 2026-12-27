@@ -1,4 +1,5 @@
 import { apiFetch } from "./client";
+import { apiUrl } from "./config";
 import type {
   AgentTraceRecord,
   ApplyPlanAResponse,
@@ -6,6 +7,7 @@ import type {
   BriefingCardPayload,
   CalendarSubscribeInfo,
   CapacityDeferCandidate,
+  CaptchaResponse,
   CommunicationDraft,
   DeviceLaunchResponse,
   DeviceProbePayload,
@@ -60,6 +62,12 @@ export function formatFriendlyHttpError(
       if (typeof parsed.detail === "string" && parsed.detail.trim()) {
         return parsed.detail.trim();
       }
+      if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+        const first = parsed.detail[0] as { msg?: unknown; loc?: unknown };
+        if (typeof first?.msg === "string" && first.msg.trim()) {
+          return first.msg.trim().replace(/^Value error,\s*/i, "");
+        }
+      }
       if (typeof parsed.message === "string" && parsed.message.trim()) {
         return parsed.message.trim();
       }
@@ -78,7 +86,7 @@ async function readFriendlyError(res: Response, fallback: string): Promise<strin
 }
 
 export async function login(username: string, password: string): Promise<TokenResponse> {
-  const res = await fetch("/api/auth/login", {
+  const res = await fetch(apiUrl("/api/auth/login"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
@@ -90,15 +98,34 @@ export async function login(username: string, password: string): Promise<TokenRe
   return res.json();
 }
 
+export async function fetchCaptcha(): Promise<CaptchaResponse> {
+  const res = await fetch(apiUrl("/api/auth/captcha"), {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "加载验证码失败，请点击刷新"));
+  }
+  return res.json();
+}
+
 export async function register(
   username: string,
   password: string,
-  displayName: string
+  displayName: string,
+  captchaId: string,
+  captchaCode: string
 ): Promise<TokenResponse> {
-  const res = await fetch("/api/auth/register", {
+  const res = await fetch(apiUrl("/api/auth/register"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password, display_name: displayName }),
+    body: JSON.stringify({
+      username,
+      password,
+      display_name: displayName,
+      captcha_id: captchaId,
+      captcha_code: captchaCode,
+    }),
   });
 
   if (!res.ok) {
@@ -108,7 +135,7 @@ export async function register(
 }
 
 export async function exchangePairingCode(code: string): Promise<TokenResponse> {
-  const res = await fetch("/api/auth/pair-exchange", {
+  const res = await fetch(apiUrl("/api/auth/pair-exchange"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
@@ -444,7 +471,9 @@ export async function fetchDeviceProbe(logAlias?: string): Promise<DeviceProbePa
   const qs = logAlias ? `?log_alias=${encodeURIComponent(logAlias)}` : "";
   const res = await apiFetch(`/api/device/probe${qs}`);
   if (!res.ok) {
-    throw new Error(await readFriendlyError(res, "未能连上实验电脑，请先检查设备是否已启动并完成绑定"));
+    throw new Error(
+      await readFriendlyError(res, "未能连上实验电脑，请先检查设备服务与 Tailscale 专网状态")
+    );
   }
   return res.json();
 }

@@ -7,6 +7,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete
 
+from app.core.captcha import create_captcha
 from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.core.database import AsyncSessionLocal
 from app.core.hashing import compute_content_hash
@@ -45,18 +46,32 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
     bob_name = f"bob_{suffix}"
 
     try:
-        # 1. 注册两个独立租户
+        # 1. 注册两个独立租户（先签发一次性图形验证码）
+        cap_a_id, _, _, cap_a_code = await create_captcha()
         r_a = await client.post(
             "/api/auth/register",
-            json={"username": alice_name, "password": "password123", "display_name": "Alice空间"},
+            json={
+                "username": alice_name,
+                "password": "password123",
+                "display_name": "Alice空间",
+                "captcha_id": cap_a_id,
+                "captcha_code": cap_a_code,
+            },
         )
         assert r_a.status_code == 201
         tok_a = r_a.json()["access_token"]
         headers_a = {"Authorization": f"Bearer {tok_a}"}
 
+        cap_b_id, _, _, cap_b_code = await create_captcha()
         r_b = await client.post(
             "/api/auth/register",
-            json={"username": bob_name, "password": "password456", "display_name": "Bob空间"},
+            json={
+                "username": bob_name,
+                "password": "password456",
+                "display_name": "Bob空间",
+                "captcha_id": cap_b_id,
+                "captcha_code": cap_b_code,
+            },
         )
         assert r_b.status_code == 201
         tok_b = r_b.json()["access_token"]
@@ -151,3 +166,55 @@ async def test_multi_tenant_isolation_integrations_and_pairing(client: AsyncClie
                 delete(User).where(User.username.in_([alice_name, bob_name]))
             )
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_register_password_policy_and_captcha_guard(client: AsyncClient) -> None:
+    # 1. 获取图形验证码接口返回 SVG Data URL 且不暴露答案
+    cap_res = await client.get("/api/auth/captcha")
+    assert cap_res.status_code == 200
+    cap_data = cap_res.json()
+    assert cap_data["captcha_id"]
+    assert str(cap_data["image_data_url"]).startswith("data:image/svg+xml;base64,")
+    assert "code" not in cap_data
+
+    # 2. 弱密码 / 空密码 / 纯数字 / 纯字母 / 含空格均必须被 422 拦截
+    cap_id, _, _, cap_code = await create_captcha()
+    weak_passwords = ["", "        ", "ab123", "12345678", "abcdefgh", "abc 12345"]
+    for bad_pw in weak_passwords:
+        bad_res = await client.post(
+            "/api/auth/register",
+            json={
+                "username": f"weak_{uuid.uuid4().hex[:6]}",
+                "password": bad_pw,
+                "captcha_id": cap_id,
+                "captcha_code": cap_code,
+            },
+        )
+        assert bad_res.status_code == 422, f"expected 422 for {bad_pw!r}, got {bad_res.status_code}"
+
+    # 3. 验证码错误返回 400，且同一 captcha_id 在错误尝试后立即作废（防重放爆破）
+    one_id, _, _, one_code = await create_captcha()
+    wrong_code = "ZZZZ" if one_code != "ZZZZ" else "YYYY"
+    uname = f"guard_{uuid.uuid4().hex[:6]}"
+    first_try = await client.post(
+        "/api/auth/register",
+        json={
+            "username": uname,
+            "password": "StrongPass1",
+            "captcha_id": one_id,
+            "captcha_code": wrong_code,
+        },
+    )
+    assert first_try.status_code == 400
+
+    replay_try = await client.post(
+        "/api/auth/register",
+        json={
+            "username": uname,
+            "password": "StrongPass1",
+            "captcha_id": one_id,
+            "captcha_code": one_code,
+        },
+    )
+    assert replay_try.status_code == 400

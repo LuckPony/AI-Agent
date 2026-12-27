@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.captcha import (
+    check_register_rate_limit,
+    create_captcha,
+    verify_and_consume_captcha,
+)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
@@ -14,6 +19,7 @@ from app.core.security import (
 )
 from app.repositories.user_repo import PairingRepository, UserRepository
 from app.schemas.auth import (
+    CaptchaResponse,
     LoginRequest,
     PairExchangeRequest,
     RegisterRequest,
@@ -24,11 +30,46 @@ from app.schemas.auth import (
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+def _extract_client_ip(request: Request) -> str:
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    if real_ip:
+        return real_ip
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",", maxsplit=1)[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.get("/captcha", response_model=CaptchaResponse)
+async def get_register_captcha() -> CaptchaResponse:
+    """签发一次性 SVG 图形验证码（绝不向前端暴露明文答案）。"""
+    captcha_id, image_data_url, expires_in, _ = await create_captcha()
+    return CaptchaResponse(
+        captcha_id=captcha_id,
+        image_data_url=image_data_url,
+        expires_in=expires_in,
+    )
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     payload: RegisterRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
+    client_ip = _extract_client_ip(request)
+    if not await check_register_rate_limit(client_ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="注册过于频繁，请 10 分钟后再试。",
+        )
+
+    if not await verify_and_consume_captcha(payload.captcha_id, payload.captcha_code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="图形验证码错误或已过期，请点击图片刷新后重试。",
+        )
+
     repo = UserRepository(session)
     username = payload.username.strip()
     if await repo.get_by_username(username) is not None:
