@@ -41,7 +41,59 @@ class DayCapacitySummary(BaseModel):
     load_ratio: float
     status: str  # healthy | warning | overloaded
     event_count: int
+    completed_count: int = 0
+    high_priority_count: int = 0
+    stress_score: int = 0
+    mood_score: int = 76
+    mood_label: str = "节奏平稳"
     overload_proposal: CapacityTradeoffProposal | None = None
+
+
+class TimeSlotDistribution(BaseModel):
+    key: str
+    label: str
+    count: int
+    minutes: int
+    ratio: float
+
+
+class RadarDimension(BaseModel):
+    label: str
+    score: int
+    hint: str
+
+
+class CategoryBreakdownItem(BaseModel):
+    key: str
+    label: str
+    count: int
+    minutes: int
+    color: str
+
+
+class SmartInsightItem(BaseModel):
+    tone: str  # positive | info | warning
+    title: str
+    detail: str
+
+
+class SmartWellbeingSummary(BaseModel):
+    wellness_score: int
+    overall_stress_score: int
+    stress_level: str
+    overall_mood_score: int
+    mood_weather: str
+    mood_emoji: str
+    completion_rate: float
+    completed_count: int
+    total_week_events: int
+    blocked_count: int
+    peak_time_slot: str
+    headline_summary: str
+    time_slots: list[TimeSlotDistribution] = Field(default_factory=list)
+    radar: list[RadarDimension] = Field(default_factory=list)
+    category_breakdown: list[CategoryBreakdownItem] = Field(default_factory=list)
+    smart_insights: list[SmartInsightItem] = Field(default_factory=list)
 
 
 class DurationCalibrationItem(BaseModel):
@@ -73,6 +125,7 @@ class WeeklyAnalyticsResponse(BaseModel):
     overloaded_days_count: int
     days: list[DayCapacitySummary]
     duration_calibration: DurationCalibrationReport
+    wellbeing: SmartWellbeingSummary | None = None
 
 
 class WeeklyReportResponse(BaseModel):
