@@ -1,0 +1,192 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: chief_of_staff_postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-please_change_pg_password}
+      POSTGRES_DB: ${POSTGRES_DB:-chief_of_staff}
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-chief_of_staff}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: chief_of_staff_redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: chief_of_staff_minio
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-please_change_minio_secret}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mcp-calendar:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_calendar
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-please_change_pg_password}@postgres:5432/${POSTGRES_DB:-chief_of_staff}
+      REDIS_URL: redis://redis:6379/0
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.calendar_ledger_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mcp-knowledge:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_knowledge
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-please_change_pg_password}@postgres:5432/${POSTGRES_DB:-chief_of_staff}
+      REDIS_URL: redis://redis:6379/0
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.knowledge_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8002",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-workspace:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_mcp_workspace
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      WORKSPACE_LOCAL_ROOTS: /workspace_docs
+    volumes:
+      - ./docs:/workspace_docs:ro
+    command:
+      [
+        "uv",
+        "run",
+        "uvicorn",
+        "app.mcp_servers.workspace_mcp:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8003",
+      ]
+
+  backend:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-please_change_pg_password}@postgres:5432/${POSTGRES_DB:-chief_of_staff}
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MCP_CALENDAR_URL: http://mcp-calendar:8001/mcp
+      MCP_KNOWLEDGE_URL: http://mcp-knowledge:8002/mcp
+      MCP_WORKSPACE_URL: http://mcp-workspace:8003/mcp
+    command:
+      [
+        "sh",
+        "-c",
+        "uv run alembic upgrade head && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 3",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mcp-calendar:
+        condition: service_started
+      mcp-knowledge:
+        condition: service_started
+      mcp-workspace:
+        condition: service_started
+
+  worker:
+    build:
+      context: ./backend
+    container_name: chief_of_staff_worker
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-please_change_pg_password}@postgres:5432/${POSTGRES_DB:-chief_of_staff}
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+    command: ["uv", "run", "arq", "app.workers.arq_worker.WorkerSettings"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

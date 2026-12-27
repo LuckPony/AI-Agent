@@ -1,4 +1,4 @@
-.PHONY: help install up down up-all down-all reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge mcp-workspace mcp-device eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a eval-v3b eval-v3c eval-v4
+.PHONY: help install up down up-all down-all reset-db rev migrate downgrade fmt check backend frontend worker mcp-calendar mcp-knowledge mcp-workspace mcp-device deploy-certs deploy-backend deploy-frontend eval eval-v1a eval-v1b eval-v2a eval-v3 eval-v3a eval-v3b eval-v3c eval-v4
 
 help:
 	@echo "AI 首席幕僚 · Makefile 指令清单"
@@ -20,6 +20,9 @@ help:
 	@echo "  make mcp-workspace    启动独立 workspace-mcp (8003)"
 	@echo "  make mcp-device       启动独立 device-probe-mcp (8004)"
 	@echo "  make worker           启动 ARQ 异步语音转写 Worker"
+	@echo "  make deploy-certs     上传并配置 assistance.mianba.vip SSL 证书 (106)"
+	@echo "  make deploy-backend   一键部署后端到 103.236.92.40:37777"
+	@echo "  make deploy-frontend  一键构建并部署前端与 Nginx/隧道到 106.14.143.151"
 	@echo "  make eval-v4          运行 V4 全新 34 项定向强化终验评测"
 
 install:
@@ -106,3 +109,12 @@ eval-v3c:
 
 eval-v4:
 	cd backend && uv run python eval/run_v4_eval.py
+
+deploy-certs:
+	powershell -ExecutionPolicy Bypass -File deploy/deploy-certs.ps1
+
+deploy-backend:
+	powershell -ExecutionPolicy Bypass -File deploy/deploy-backend.ps1
+
+deploy-frontend:
+	powershell -ExecutionPolicy Bypass -File deploy/deploy-frontend.ps1

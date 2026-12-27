@@ -1,0 +1,18 @@
+[Unit]
+Description=Assistance encrypted connection to backend
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -i /etc/mianba-web/backend_ed25519 -p 37777 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/mianba-web/backend_known_hosts -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:23444:127.0.0.1:23444 root@103.236.92.40
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

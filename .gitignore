@@ -22,3 +22,12 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+
+# SSL certs & deploy tarballs
+*.zip
+*.pem
+*.key
+*.crt
+*.csr
+assistance-backend.tar.gz
+assistance-dist.tar.gz
