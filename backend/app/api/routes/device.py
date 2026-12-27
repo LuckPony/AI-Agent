@@ -8,11 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
-from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.schemas.device import (
     DeviceLaunchRequest,
     DeviceLaunchResponse,
@@ -21,6 +19,7 @@ from app.schemas.device import (
 )
 from app.schemas.event import EventRead
 from app.services.mcp_client import mcp_client
+from app.services.tenant_integrations import resolve_user_device_config
 
 router = APIRouter(prefix="/api", tags=["device-probe-v3c"])
 
@@ -29,25 +28,33 @@ router = APIRouter(prefix="/api", tags=["device-probe-v3c"])
 async def probe_device(
     log_alias: str | None = Query(default=None, max_length=64),
     tail_lines: int = Query(default=40, ge=5, le=120),
-    session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> DeviceProbeResponse:
-    """经 device-probe-mcp 只读拉取 GPU/进程状态及可选注册别名的实验日志末尾。"""
+    """经当前租户绑定的 device-probe-mcp 只读拉取 GPU/进程状态及可选注册别名的实验日志末尾。"""
+    dev_cfg = await resolve_user_device_config(current_user)
+    if not dev_cfg.get("configured"):
+        raise HTTPException(
+            status_code=400,
+            detail=str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
+        )
+
     mcp_calls: list[dict[str, Any]] = []
-    status_data, status_trace = await mcp_client.probe_device_status()
+    status_data, status_trace = await mcp_client.probe_device_status(owner_username=current_user)
     mcp_calls.append(status_trace)
 
-    user_default_alias = ""
-    user = await UserRepository(session).get_by_username(current_user)
-    if user is not None:
-        dev_int = await IntegrationRepository(session).get_by_provider(user.id, "device_probe")
-        if dev_int is not None and dev_int.is_enabled:
-            user_default_alias = str((dev_int.config_json or {}).get("default_log_alias") or "")
+    if str(status_trace.get("status", "")).startswith("error:") and not status_data.get(
+        "gpu_summary"
+    ):
+        target_label = str(dev_cfg.get("device_name") or dev_cfg.get("mcp_url"))
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"未能连上你的对端电脑（{target_label}），"
+                "请确认专网（Tailscale / 反向隧道）与 make mcp-device 服务在线。"
+            ),
+        )
 
-    fallback_alias = (
-        settings.device_default_log_alias if current_user == settings.admin_username else ""
-    )
-    chosen_alias = (log_alias or user_default_alias or fallback_alias).strip() or None
+    chosen_alias = (log_alias or str(dev_cfg.get("default_log_alias") or "")).strip() or None
     log_tail = ""
     has_error = False
     error_summary = ""
@@ -56,9 +63,10 @@ async def probe_device(
         log_data, log_trace = await mcp_client.tail_experiment_log(
             log_alias=chosen_alias,
             tail_lines=tail_lines,
+            owner_username=current_user,
         )
         mcp_calls.append(log_trace)
-        if log_data:
+        if log_data and not log_data.get("error"):
             log_tail = str(log_data.get("log_tail") or "")
             has_error = bool(log_data.get("has_error"))
             error_summary = str(log_data.get("error_summary") or "")
@@ -87,16 +95,23 @@ async def probe_device(
 @router.post("/device/launch", response_model=DeviceLaunchResponse)
 async def launch_device_app(
     payload: DeviceLaunchRequest,
-    _current_user: str = Depends(get_current_user),
+    current_user: str = Depends(get_current_user),
 ) -> DeviceLaunchResponse:
     """严格受限于 AllowedLaunchApp 枚举白名单的安全应用唤起接口（绝不执行任意 Shell）。"""
     try:
         data, trace = await mcp_client.launch_whitelisted_app(
             app=payload.app.value,
             reason=payload.reason,
+            owner_username=current_user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if data.get("unconfigured"):
+        raise HTTPException(
+            status_code=400,
+            detail=str(data.get("message") or "你还没有绑定对端电脑。"),
+        )
 
     return DeviceLaunchResponse(
         app=str(data.get("app") or payload.app.value),

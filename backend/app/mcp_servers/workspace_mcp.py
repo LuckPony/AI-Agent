@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 from app.core.calendar_anchor import get_local_tz, get_now
 from app.core.config import BACKEND_ROOT, settings
 from app.services.github_query_service import fetch_github_evidence_for_user
+from app.services.tenant_integrations import resolve_user_notion_token
 
 mcp = MCPServer("workspace-mcp")
 
@@ -144,13 +145,14 @@ async def handle_fetch_notion_pages(
     *,
     query: str = "",
     max_items: int = 10,
+    owner_username: str = "",
 ) -> dict[str, Any]:
-    token = settings.notion_token.strip()
+    token = await resolve_user_notion_token(owner_username)
     if not token:
         return {
             "source": "notion",
             "items": [],
-            "note": "未配置 NOTION_TOKEN，已跳过 Notion 文档拉取。",
+            "note": "当前账号尚未配置 Notion Token，已跳过 Notion 文档拉取。",
         }
 
     capped = max(1, min(max_items, 20))
@@ -312,9 +314,12 @@ async def scan_local_git_commits(
 async def fetch_notion_pages(
     query: str = "",
     max_items: int = 10,
+    owner_username: str = "",
 ) -> dict[str, Any]:
-    """只读检索 Notion 最近更新的页面摘要。"""
-    return await handle_fetch_notion_pages(query=query, max_items=max_items)
+    """只读检索指定租户 Notion 最近更新的页面摘要。"""
+    return await handle_fetch_notion_pages(
+        query=query, max_items=max_items, owner_username=owner_username
+    )
 
 
 @mcp.tool()

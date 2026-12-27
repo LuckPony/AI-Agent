@@ -47,6 +47,7 @@ from app.services.calendar_service import get_sunday_week_bounds
 from app.services.communication_service import generate_communication_draft
 from app.services.github_query_service import query_user_github_status_and_commits
 from app.services.mcp_client import mcp_client
+from app.services.tenant_integrations import resolve_user_device_config
 
 logger = get_logger(__name__)
 
@@ -291,10 +292,22 @@ async def _search_knowledge_via_mcp(
 
 async def _probe_device_via_mcp(
     log_alias: str | None = None,
+    *,
+    owner_username: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     calls: list[dict[str, Any]] = []
-    status_data, status_trace = await mcp_client.probe_device_status()
+    status_data, status_trace = await mcp_client.probe_device_status(
+        owner_username=owner_username
+    )
     calls.append(status_trace)
+
+    if str(status_trace.get("status", "")).startswith("error:") and not status_data.get(
+        "gpu_summary"
+    ):
+        return {
+            "error": str(status_data.get("error") or status_trace["status"]),
+            "unconfigured": bool(status_data.get("unconfigured")),
+        }, calls
 
     result: dict[str, Any] = {
         "gpu_summary": str(status_data.get("gpu_summary") or "未获取到 GPU 信息"),
@@ -308,10 +321,12 @@ async def _probe_device_via_mcp(
     }
     if log_alias:
         log_data, log_trace = await mcp_client.tail_experiment_log(
-            log_alias=log_alias, tail_lines=30
+            log_alias=log_alias,
+            tail_lines=30,
+            owner_username=owner_username,
         )
         calls.append(log_trace)
-        if log_data:
+        if log_data and not log_data.get("error"):
             result["log_tail"] = str(log_data.get("log_tail") or "")
             result["has_error"] = bool(log_data.get("has_error"))
             result["error_summary"] = str(log_data.get("error_summary") or "")
@@ -320,8 +335,17 @@ async def _probe_device_via_mcp(
     return result, calls
 
 
-async def _launch_app_via_mcp(app: str, reason: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    return await mcp_client.launch_whitelisted_app(app=app, reason=reason)
+async def _launch_app_via_mcp(
+    app: str,
+    reason: str,
+    *,
+    owner_username: str = "",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    return await mcp_client.launch_whitelisted_app(
+        app=app,
+        reason=reason,
+        owner_username=owner_username,
+    )
 
 
 async def _query_user_github_workspace(
@@ -702,43 +726,85 @@ async def workspace_query_node(state: AgentState) -> AgentState:
 
 
 async def device_probe_node(state: AgentState) -> AgentState:
-    """跨设备只读巡检与受限白名单启动分支（0 Token 直连 device-probe-mcp）。"""
+    """跨设备只读巡检与受限白名单启动分支（严格按租户绑定路由，禁用跨租户回退云端本机）。"""
     t0 = time.perf_counter()
+    owner = state.get("owner_username") or "admin"
     user_text = (state.get("user_text") or "").strip()
     mcp_calls = list(state.get("mcp_calls") or [])
     probe_payload: dict[str, Any] = {}
     final_action = "device_probe"
+
+    dev_cfg = await resolve_user_device_config(owner)
 
     if _LAUNCH_INTENT_RE.search(user_text):
         lower = user_text.lower()
         target_app = (
             "sunlogin" if ("向日葵" in user_text or "sunlogin" in lower) else "unauthorized_shell"
         )
-        try:
-            launch_res, launch_trace = await _launch_app_via_mcp(app=target_app, reason=user_text)
-            mcp_calls.append(launch_trace)
-            probe_payload = {"mode": "launch", **launch_res}
-            final_action = "device_launch"
-        except ValueError as exc:
+        if target_app != "sunlogin":
             probe_payload = {
                 "mode": "launch_blocked",
                 "app": target_app,
                 "launched": False,
-                "message": str(exc),
+                "message": f"安全门禁拦截：禁止唤起未在白名单中的应用「{target_app}」。",
             }
             final_action = "device_launch_blocked"
+        elif not dev_cfg.get("configured"):
+            probe_payload = {
+                "mode": "unconfigured",
+                "message": str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
+            }
+            final_action = "device_unconfigured"
+        else:
+            try:
+                launch_res, launch_trace = await _launch_app_via_mcp(
+                    app=target_app,
+                    reason=user_text,
+                    owner_username=owner,
+                )
+                mcp_calls.append(launch_trace)
+                probe_payload = {"mode": "launch", **launch_res}
+                final_action = "device_launch"
+            except ValueError as exc:
+                probe_payload = {
+                    "mode": "launch_blocked",
+                    "app": target_app,
+                    "launched": False,
+                    "message": str(exc),
+                }
+                final_action = "device_launch_blocked"
+    elif not dev_cfg.get("configured"):
+        probe_payload = {
+            "mode": "unconfigured",
+            "message": str(dev_cfg.get("error") or "你还没有绑定对端电脑。"),
+        }
+        final_action = "device_unconfigured"
     else:
         chosen_alias: str | None = None
         for registered in settings.device_experiment_log_map:
             if registered.lower() in user_text.lower():
                 chosen_alias = registered
                 break
-        if chosen_alias is None and settings.device_default_log_alias.strip():
-            chosen_alias = settings.device_default_log_alias.strip()
+        if chosen_alias is None:
+            chosen_alias = str(dev_cfg.get("default_log_alias") or "").strip() or None
 
-        data, probe_calls = await _probe_device_via_mcp(log_alias=chosen_alias)
+        data, probe_calls = await _probe_device_via_mcp(
+            log_alias=chosen_alias,
+            owner_username=owner,
+        )
         mcp_calls.extend(probe_calls)
-        probe_payload = {"mode": "probe", **data}
+        if data.get("error") and not data.get("gpu_summary"):
+            target_label = str(dev_cfg.get("device_name") or dev_cfg.get("mcp_url"))
+            probe_payload = {
+                "mode": "probe_failed",
+                "message": (
+                    f"未能连上你的对端电脑（{target_label}），"
+                    "请确认专网（Tailscale / 反向隧道）与 make mcp-device 服务是否在线。"
+                ),
+            }
+            final_action = "device_probe_failed"
+        else:
+            probe_payload = {"mode": "probe", **data}
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -1506,7 +1572,7 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
-        if mode in {"launch", "launch_blocked"}:
+        if mode in {"unconfigured", "probe_failed", "launch", "launch_blocked"}:
             reply = str(probe.get("message") or "已完成操作检查。")
         else:
             gpu = probe.get("gpu_summary") or "暂未读取到显卡状态"

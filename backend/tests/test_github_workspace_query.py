@@ -515,6 +515,11 @@ async def test_weekly_report_briefing_and_evidence_use_user_github(
 
     monkeypatch.setattr(workspace_route, "resolve_user_github_credentials", fake_resolve_creds)
 
+    async def fake_notion_token(_owner: str = "") -> str:
+        return ""
+
+    monkeypatch.setattr(workspace_route, "resolve_user_notion_token", fake_notion_token)
+
     monkeypatch.setattr(mcp_client, "fetch_github_commits", fake_fetch_github)
     monkeypatch.setattr(mcp_client, "scan_local_docs", fake_scan_docs)
     monkeypatch.setattr(mcp_client, "search_reflections", fake_search_reflections)

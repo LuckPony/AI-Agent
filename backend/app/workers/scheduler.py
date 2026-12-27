@@ -17,6 +17,7 @@ from app.repositories.event_repo import EventRepository
 from app.schemas.event import EventRead
 from app.services.briefing_service import generate_pre_meeting_briefing
 from app.services.mcp_client import mcp_client
+from app.services.tenant_integrations import resolve_user_device_config
 
 logger = get_logger(__name__)
 
@@ -43,33 +44,45 @@ async def scan_upcoming_reminders() -> int:
                 "event": EventRead.model_validate(ev).model_dump(mode="json"),
             }
 
-            alias = (ev.probe_log_alias or "").strip() or (
-                settings.device_default_log_alias.strip()
-                if _RESEARCH_SIGNAL_RE.search(ev.title)
-                else ""
-            )
             if ev.probe_log_alias or _RESEARCH_SIGNAL_RE.search(ev.title):
                 try:
-                    status_data, _ = await mcp_client.probe_device_status()
-                    probe_info: dict[str, Any] = {**status_data}
-                    gpu_text = str(status_data.get("gpu_summary") or "")
-                    if gpu_text:
-                        body += f"\n🖥️ {gpu_text}"
-                    if alias:
-                        log_data, _ = await mcp_client.tail_experiment_log(
-                            log_alias=alias, tail_lines=25
+                    dev_cfg = await resolve_user_device_config(ev.owner_username)
+                    if dev_cfg.get("configured"):
+                        alias = (ev.probe_log_alias or "").strip() or str(
+                            dev_cfg.get("default_log_alias") or ""
+                        ).strip()
+                        status_data, status_trace = await mcp_client.probe_device_status(
+                            owner_username=ev.owner_username
                         )
-                        probe_info["log_alias"] = alias
-                        probe_info["log_tail"] = log_data.get("log_tail", "")
-                        probe_info["has_error"] = bool(log_data.get("has_error"))
-                        probe_info["error_summary"] = str(log_data.get("error_summary") or "")
-                        if probe_info["has_error"]:
-                            body += f"\n⚠️ 日志异常：{probe_info['error_summary'][:120]}"
-                        else:
-                            body += f"\n✅ 日志 [{alias}] 暂未检测到异常关键字"
-                    payload["device_probe"] = probe_info
+                        if not str(status_trace.get("status", "")).startswith("error:"):
+                            probe_info: dict[str, Any] = {**status_data}
+                            gpu_text = str(status_data.get("gpu_summary") or "")
+                            if gpu_text:
+                                body += f"\n🖥️ {gpu_text}"
+                            if alias:
+                                log_data, _ = await mcp_client.tail_experiment_log(
+                                    log_alias=alias,
+                                    tail_lines=25,
+                                    owner_username=ev.owner_username,
+                                )
+                                if log_data and not log_data.get("error"):
+                                    probe_info["log_alias"] = alias
+                                    probe_info["log_tail"] = log_data.get("log_tail", "")
+                                    probe_info["has_error"] = bool(log_data.get("has_error"))
+                                    probe_info["error_summary"] = str(
+                                        log_data.get("error_summary") or ""
+                                    )
+                                    if probe_info["has_error"]:
+                                        body += f"\n⚠️ 日志异常：{probe_info['error_summary'][:120]}"
+                                    else:
+                                        body += f"\n✅ 日志 [{alias}] 暂未检测到异常关键字"
+                            payload["device_probe"] = probe_info
                 except Exception as exc:
-                    logger.warning("reminder_device_probe_skipped", event_id=str(ev.id), error=str(exc))
+                    logger.warning(
+                        "reminder_device_probe_skipped",
+                        event_id=str(ev.id),
+                        error=str(exc),
+                    )
 
             await notifier.dispatch(
                 event_type="reminder",

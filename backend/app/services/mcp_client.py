@@ -30,6 +30,7 @@ from app.mcp_servers.workspace_mcp import (
     handle_scan_local_docs,
     handle_scan_local_git_commits,
 )
+from app.services.tenant_integrations import resolve_user_device_config
 
 logger = get_logger(__name__)
 
@@ -59,8 +60,10 @@ class MCPToolClient:
         server_url: str,
         tool_name: str,
         arguments: dict[str, Any],
+        auth_token: str | None = None,
     ) -> Any:
-        headers = {"Authorization": f"Bearer {settings.mcp_auth_token}"}
+        token = settings.mcp_auth_token if auth_token is None else auth_token
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
         timeout = httpx2.Timeout(5.0, read=15.0)
         async with (
             httpx2.AsyncClient(headers=headers, timeout=timeout) as http_client,
@@ -85,21 +88,29 @@ class MCPToolClient:
         arguments: dict[str, Any],
         fallback_fn: Callable[[], Awaitable[dict[str, Any]]],
         count_key: str = "items",
+        auth_token: str | None = None,
+        allow_local_fallback: bool | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         t0 = time.perf_counter()
         transport = "streamable-http"
         status = "ok"
         data: dict[str, Any] = {}
+        use_fallback = (
+            settings.mcp_auto_fallback_local
+            if allow_local_fallback is None
+            else allow_local_fallback
+        )
 
         try:
             remote = await self._call_remote(
                 server_url=server_url,
                 tool_name=tool_name,
                 arguments=arguments,
+                auth_token=auth_token,
             )
             data = remote if isinstance(remote, dict) else {"items": remote}
         except Exception as exc:
-            if not settings.mcp_auto_fallback_local:
+            if not use_fallback:
                 status = f"error:{exc}"
                 logger.warning("mcp_remote_failed", server=server_name, tool=tool_name, error=str(exc))
             else:
@@ -299,13 +310,16 @@ class MCPToolClient:
         *,
         query: str = "",
         max_items: int = 10,
+        owner_username: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         return await self._invoke_with_fallback(
             server_name="workspace-mcp",
             server_url=settings.mcp_workspace_url,
             tool_name="fetch_notion_pages",
-            arguments={"query": query, "max_items": max_items},
-            fallback_fn=lambda: handle_fetch_notion_pages(query=query, max_items=max_items),
+            arguments={"query": query, "max_items": max_items, "owner_username": owner_username},
+            fallback_fn=lambda: handle_fetch_notion_pages(
+                query=query, max_items=max_items, owner_username=owner_username
+            ),
             count_key="items",
         )
 
@@ -324,14 +338,35 @@ class MCPToolClient:
             count_key="items",
         )
 
-    async def probe_device_status(self) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def probe_device_status(
+        self,
+        *,
+        owner_username: str = "",
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        cfg = await resolve_user_device_config(owner_username)
+        if not cfg.get("configured"):
+            err_msg = str(cfg.get("error") or "尚未绑定对端电脑。")
+            return (
+                {"error": err_msg, "unconfigured": True},
+                {
+                    "server": "device-probe-mcp",
+                    "tool": "probe_device_status",
+                    "transport": "unconfigured",
+                    "status": f"error:{err_msg}",
+                    "duration_ms": 0.0,
+                    "args": {},
+                    "result_count": 0,
+                },
+            )
         return await self._invoke_with_fallback(
             server_name="device-probe-mcp",
-            server_url=settings.mcp_device_url,
+            server_url=str(cfg["mcp_url"]),
             tool_name="probe_device_status",
             arguments={},
             fallback_fn=handle_probe_device_status,
             count_key="active_processes",
+            auth_token=str(cfg.get("auth_token") or ""),
+            allow_local_fallback=bool(cfg.get("allow_local_fallback")),
         )
 
     async def tail_experiment_log(
@@ -339,16 +374,34 @@ class MCPToolClient:
         *,
         log_alias: str,
         tail_lines: int = 40,
+        owner_username: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        cfg = await resolve_user_device_config(owner_username)
+        if not cfg.get("configured"):
+            err_msg = str(cfg.get("error") or "尚未绑定对端电脑。")
+            return (
+                {"error": err_msg, "unconfigured": True},
+                {
+                    "server": "device-probe-mcp",
+                    "tool": "tail_experiment_log",
+                    "transport": "unconfigured",
+                    "status": f"error:{err_msg}",
+                    "duration_ms": 0.0,
+                    "args": {"log_alias": log_alias, "tail_lines": tail_lines},
+                    "result_count": 0,
+                },
+            )
         return await self._invoke_with_fallback(
             server_name="device-probe-mcp",
-            server_url=settings.mcp_device_url,
+            server_url=str(cfg["mcp_url"]),
             tool_name="tail_experiment_log",
             arguments={"log_alias": log_alias, "tail_lines": tail_lines},
             fallback_fn=lambda: handle_tail_experiment_log(
                 log_alias=log_alias, tail_lines=tail_lines
             ),
             count_key="line_count",
+            auth_token=str(cfg.get("auth_token") or ""),
+            allow_local_fallback=bool(cfg.get("allow_local_fallback")),
         )
 
     async def launch_whitelisted_app(
@@ -356,23 +409,59 @@ class MCPToolClient:
         *,
         app: str,
         reason: str,
+        owner_username: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         t0 = time.perf_counter()
         args = {"app": app, "reason": reason}
+        cfg = await resolve_user_device_config(owner_username)
+        if not cfg.get("configured"):
+            err_msg = str(cfg.get("error") or "尚未绑定对端电脑。")
+            return (
+                {"app": app, "launched": False, "message": err_msg, "unconfigured": True},
+                {
+                    "server": "device-probe-mcp",
+                    "tool": "launch_whitelisted_app",
+                    "transport": "unconfigured",
+                    "status": f"error:{err_msg}",
+                    "duration_ms": 0.0,
+                    "args": args,
+                    "result_count": 0,
+                },
+            )
+
         transport = "streamable-http"
         status = "ok"
+        use_fallback = bool(cfg.get("allow_local_fallback"))
         try:
             remote = await self._call_remote(
-                server_url=settings.mcp_device_url,
+                server_url=str(cfg["mcp_url"]),
                 tool_name="launch_whitelisted_app",
                 arguments=args,
+                auth_token=str(cfg.get("auth_token") or ""),
             )
             data = remote if isinstance(remote, dict) else {"result": remote}
-        except Exception:
-            if not settings.mcp_auto_fallback_local:
-                raise
-            transport = "inprocess-fallback"
-            data = await handle_launch_whitelisted_app(app=app, reason=reason)
+        except ValueError:
+            raise
+        except Exception as exc:
+            if not use_fallback:
+                status = f"error:{exc}"
+                target_label = str(cfg.get("device_name") or cfg.get("mcp_url"))
+                data = {
+                    "app": app,
+                    "launched": False,
+                    "message": (
+                        f"未能连上你的对端电脑（{target_label}），"
+                        "请检查对端电脑网络与 make mcp-device 服务是否在线。"
+                    ),
+                }
+                logger.warning(
+                    "device_launch_remote_failed",
+                    owner=owner_username,
+                    error=str(exc),
+                )
+            else:
+                transport = "inprocess-fallback"
+                data = await handle_launch_whitelisted_app(app=app, reason=reason)
 
         duration_ms = round((time.perf_counter() - t0) * 1000, 1)
         trace_entry = {

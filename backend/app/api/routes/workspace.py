@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
@@ -24,6 +23,7 @@ from app.schemas.workspace import (
 from app.services.briefing_service import generate_pre_meeting_briefing
 from app.services.github_query_service import resolve_user_github_credentials
 from app.services.mcp_client import mcp_client
+from app.services.tenant_integrations import resolve_user_notion_token
 
 router = APIRouter(prefix="/api", tags=["workspace-briefing-v3b"])
 
@@ -74,8 +74,10 @@ async def fetch_workspace_evidence(
         if git_res.get("note"):
             notes.append(str(git_res["note"]))
 
-    if include_notion and settings.notion_token.strip():
-        notion_res, notion_trace = await mcp_client.fetch_notion_pages(max_items=8)
+    if include_notion and await resolve_user_notion_token(current_user):
+        notion_res, notion_trace = await mcp_client.fetch_notion_pages(
+            max_items=8, owner_username=current_user
+        )
         mcp_calls.append(notion_trace)
         raw_items.extend(notion_res.get("items") or [])
         if notion_res.get("note"):
