@@ -229,7 +229,7 @@ class DeviceRelayManager:
             device_name_hint=device_name_hint,
         )
         if session is None:
-            raise DeviceOfflineError("你的电脑客户端当前未在线，请先在电脑上打开「AI 首席幕僚桌面端」。")
+            raise DeviceOfflineError("你的电脑客户端当前未在线，请先在电脑上打开「懂事助手桌面端」。")
 
         req_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()

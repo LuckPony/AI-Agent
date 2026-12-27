@@ -15,8 +15,8 @@ export default defineConfig({
         skipWaiting: true,
       },
       manifest: {
-        name: "AI 首席幕僚",
-        short_name: "首席幕僚",
+        name: "懂事助手",
+        short_name: "懂事助手",
         description: "跨设备个人中枢 Agent 移动对话助手",
         theme_color: "#0f172a",
         background_color: "#f8fafc",

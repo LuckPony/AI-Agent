@@ -163,7 +163,7 @@ jobs:
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $body = @"
-          AI 首席幕僚跨设备桌面守护端 **v$env:NEXT_VERSION**
+          懂事助手跨设备桌面守护端 **v$env:NEXT_VERSION**
 
           - 更新说明：$env:RELEASE_NOTES
           - 自动构建产物：`chief-agent.exe`（Windows 单文件托盘版）

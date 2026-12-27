@@ -47,7 +47,7 @@ export function DesktopSetupPage() {
   const [ghRepo, setGhRepo] = useState("");
   const [ghToken, setGhToken] = useState("");
   const [notionToken, setNotionToken] = useState("");
-  const [deviceName, setDeviceName] = useState("实验室 4090 台式机");
+  const [deviceName, setDeviceName] = useState("我的常用电脑");
   const [deviceUrl, setDeviceUrl] = useState("");
   const [deviceAlias, setDeviceAlias] = useState("");
   const [deviceToken, setDeviceToken] = useState("");
@@ -86,7 +86,7 @@ export function DesktopSetupPage() {
       const gh = p.integrations.find((i) => i.provider === "github");
       const dev = p.integrations.find((i) => i.provider === "device_probe");
       setGhRepo(String(gh?.config?.repo ?? ""));
-      setDeviceName(String(dev?.config?.device_name ?? "实验室 4090 台式机"));
+      setDeviceName(String(dev?.config?.device_name ?? "我的常用电脑"));
       setDeviceUrl(String(dev?.config?.mcp_url ?? ""));
       setDeviceAlias(String(dev?.config?.default_log_alias ?? ""));
     } catch {
@@ -102,7 +102,7 @@ export function DesktopSetupPage() {
     setGhRepo("");
     setGhToken("");
     setNotionToken("");
-    setDeviceName("实验室 4090 台式机");
+    setDeviceName("我的常用电脑");
     setDeviceUrl("");
     setDeviceAlias("");
     setDeviceToken("");
@@ -160,7 +160,7 @@ export function DesktopSetupPage() {
   };
 
   const handleTestProbe = async () => {
-    setProbeResult("正在通过专网连接实验电脑...");
+    setProbeResult("正在通过专网连接对端电脑...");
     try {
       const res = await fetchDeviceProbe(deviceAlias || undefined);
       setProbeResult(`连接成功：${res.gpu_summary}`);
@@ -310,15 +310,15 @@ export function DesktopSetupPage() {
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2 font-semibold text-[#111827]">
               <Monitor className="h-5 w-5" />
-              <span>实验电脑设备绑定</span>
+              <span>对端电脑设备绑定</span>
             </div>
 
             <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-slate-700">
               <div className="font-semibold text-[#111827]">云端跨网绑定步骤：</div>
               <p className="mt-1">
-                1. 确保实验电脑与后端云服务器已登录同一 Tailscale 账号，查看实验电脑的 `100.x.x.x` 专网 IP；
+                1. 确保对端电脑与后端云服务器已登录同一 Tailscale 账号，查看对端电脑的 `100.x.x.x` 专网 IP；
               </p>
-              <p className="mt-1">2. 在实验电脑终端运行下方命令启动只读监控服务：</p>
+              <p className="mt-1">2. 在对端电脑终端运行下方命令启动只读监控服务：</p>
               <div className="mt-1 flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
                 <span className="inline-flex items-center gap-1.5">
                   <Terminal className="h-3.5 w-3.5" />
@@ -334,7 +334,7 @@ export function DesktopSetupPage() {
                 </button>
               </div>
               <p className="mt-1.5">
-                3. 在下方填入 `http://100.x.x.x:8004/mcp` 与实验电脑的访问口令（`MCP_AUTH_TOKEN`），保存后点「测试连接」。
+                3. 在下方填入 `http://100.x.x.x:8004/mcp` 与对端电脑的访问口令（`MCP_AUTH_TOKEN`），保存后点「测试连接」。
               </p>
             </div>
 
@@ -348,7 +348,7 @@ export function DesktopSetupPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[#6B7280]">实验电脑专网服务地址</label>
+                <label className="mb-1 block text-[#6B7280]">对端电脑专网服务地址</label>
                 <input
                   value={deviceUrl}
                   onChange={(e) => setDeviceUrl(e.target.value)}
@@ -357,11 +357,11 @@ export function DesktopSetupPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[#6B7280]">默认实验日志别名（可选）</label>
+                <label className="mb-1 block text-[#6B7280]">默认设备日志别名（可选）</label>
                 <input
                   value={deviceAlias}
                   onChange={(e) => setDeviceAlias(e.target.value)}
-                  placeholder="对应实验电脑 .env 中 DEVICE_EXPERIMENT_LOGS 的别名，如 train_main"
+                  placeholder="对应对端电脑 .env 中 DEVICE_EXPERIMENT_LOGS 的别名，如 app_main"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -391,7 +391,7 @@ export function DesktopSetupPage() {
                       },
                       deviceToken,
                       () => setDeviceToken(""),
-                      "实验电脑"
+                      "对端电脑"
                     )
                   }
                   className="rounded-xl bg-[#2563EB] py-2 text-xs font-medium text-white disabled:opacity-50"

@@ -501,7 +501,7 @@ export async function fetchDeviceProbe(logAlias?: string): Promise<DeviceProbePa
   const res = await apiFetch(`/api/device/probe${qs}`);
   if (!res.ok) {
     throw new Error(
-      await readFriendlyError(res, "未能连上实验电脑，请先检查设备服务与 Tailscale 专网状态")
+      await readFriendlyError(res, "未能连上对端电脑，请先检查桌面端连接状态")
     );
   }
   return res.json();

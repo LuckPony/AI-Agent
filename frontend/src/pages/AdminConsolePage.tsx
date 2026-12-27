@@ -558,7 +558,7 @@ export function AdminConsolePage() {
 
   const handleBindProbeAlias = async (ev: EventRecord) => {
     const input = window.prompt(
-      `为「${ev.title}」绑定实验日志别名（需在 backend/.env 的 DEVICE_EXPERIMENT_LOGS 中注册，留空则解绑）：`,
+      `为「${ev.title}」绑定设备日志别名（需在 backend/.env 的 DEVICE_EXPERIMENT_LOGS 中注册，留空则解绑）：`,
       ev.probe_log_alias ?? ""
     );
     if (input === null) return;
@@ -856,7 +856,7 @@ export function AdminConsolePage() {
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold text-slate-900">AI 首席幕僚 · 调试后台</h1>
+            <h1 className="text-sm font-semibold text-slate-900">懂事助手 · 调试后台</h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
               <span>/admin · V4 开发者调试与系统监控视图</span>
               <span

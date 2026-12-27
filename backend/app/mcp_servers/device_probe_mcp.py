@@ -162,7 +162,7 @@ def _probe_processes_sync() -> list[str]:
 
 
 async def handle_probe_device_status() -> dict[str, Any]:
-    """只读探测当前主机的 GPU 利用率/显存与活跃实验进程列表。"""
+    """只读探测当前主机的 GPU 利用率/显存与活跃后台进程列表。"""
     gpu_summary, active_processes = await asyncio.gather(
         asyncio.to_thread(_probe_gpu_sync),
         asyncio.to_thread(_probe_processes_sync),
@@ -180,7 +180,7 @@ async def handle_tail_experiment_log(
     log_alias: str,
     tail_lines: int = 40,
 ) -> dict[str, Any]:
-    """严格按注册别名白名单读取实验日志末尾（严禁接收模型自由拼接的任意文件路径）。"""
+    """严格按注册别名白名单读取设备日志末尾（严禁接收模型自由拼接的任意文件路径）。"""
     cleaned_alias = log_alias.strip()
     log_map = settings.device_experiment_log_map
     if cleaned_alias not in log_map:
@@ -249,7 +249,7 @@ async def probe_device_status() -> dict[str, Any]:
 
 @mcp.tool()
 async def tail_experiment_log(log_alias: str, tail_lines: int = 40) -> dict[str, Any]:
-    """按注册别名白名单只读拉取实验日志末尾 N 行及报错摘要。"""
+    """按注册别名白名单只读拉取设备日志末尾 N 行及报错摘要。"""
     return await handle_tail_experiment_log(log_alias=log_alias, tail_lines=tail_lines)
 
 

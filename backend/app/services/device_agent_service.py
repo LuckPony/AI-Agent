@@ -278,7 +278,7 @@ def format_device_action_reply(res: dict[str, Any]) -> str:
             f"- 显卡：{data.get('gpu_summary') or '未检测到独立显卡'}",
             f"- CPU：{data.get('cpu_percent', 0)}% · 内存：{data.get('memory_summary') or '未知'}",
             f"- 磁盘：{data.get('disk_summary') or '未知'}",
-            f"- 活跃开发/实验进程：{len(procs)} 个 · 已授权目录：{len(dirs)} 个",
+            f"- 活跃开发/后台进程：{len(procs)} 个 · 已授权目录：{len(dirs)} 个",
         ]
         return "\n".join(lines)
 

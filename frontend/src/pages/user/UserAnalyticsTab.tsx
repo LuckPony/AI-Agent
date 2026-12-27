@@ -862,7 +862,7 @@ export function UserAnalyticsTab({
               </div>
 
               <div className="mt-3 rounded-2xl bg-gradient-to-r from-blue-50/80 to-indigo-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-[#1E3A8A]">
-                <span className="font-semibold">幕僚悄悄话：</span>
+                <span className="font-semibold">助手悄悄话：</span>
                 {todayMoodObj
                   ? todayMoodObj.tip
                   : "选一个最贴近今天状态的表情吧，我会结合你的日程负荷给你更贴心的节奏提醒。"}

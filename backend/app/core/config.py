@@ -128,7 +128,7 @@ class Settings(BaseSettings):
 
     @property
     def device_experiment_log_map(self) -> dict[str, Path]:
-        """解析注册的实验日志别名白名单（仅用 ; 或 , 分隔，兼容 Windows 盘符冒号）。"""
+        """解析注册的设备日志别名白名单（仅用 ; 或 , 分隔，兼容 Windows 盘符冒号）。"""
         raw = self.device_experiment_logs.strip()
         mapping: dict[str, Path] = {}
         if not raw:

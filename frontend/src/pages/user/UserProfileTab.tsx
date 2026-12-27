@@ -242,12 +242,12 @@ export function UserProfileTab({
     try {
       const reg = await navigator.serviceWorker?.getRegistration();
       if (reg) {
-        await reg.showNotification("AI 首席幕僚 · 测试提醒", {
+        await reg.showNotification("懂事助手 · 测试提醒", {
           body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
           tag: "chief-of-staff-test",
         });
       } else {
-        new Notification("AI 首席幕僚 · 测试提醒", {
+        new Notification("懂事助手 · 测试提醒", {
           body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
         });
       }

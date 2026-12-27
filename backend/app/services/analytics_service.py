@@ -101,7 +101,7 @@ def _mood_label_from_scores(mood_score: int, stress_score: int, event_count: int
         return "节奏平稳"
     return "略感疲惫"
 
-WEEKLY_REPORT_SYSTEM_PROMPT = """你是用户的个人 AI 首席幕僚。
+WEEKLY_REPORT_SYSTEM_PROMPT = """你是用户的懂事助手。
 请基于下方已经确定性统计好的真实周报数据，润色生成一份结构清晰、可直接发给导师或组长的 Markdown 周报草稿。
 严格约束：
 1. 必须保留四个固定二级标题：

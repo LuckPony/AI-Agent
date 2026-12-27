@@ -14,7 +14,7 @@ const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
   content:
-    "你好，我是你的 AI 首席幕僚。\n直接发送文字、语音或截图告诉我你的安排，也可以随时问我今天的日程或实验进度。",
+    "你好，我是你的懂事助手。\n直接发送文字、语音或截图告诉我你的安排，也可以随时问我今天的日程和待办进度。",
 };
 
 interface AppState {

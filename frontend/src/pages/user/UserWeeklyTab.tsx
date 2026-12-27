@@ -397,7 +397,7 @@ export function UserWeeklyTab({
                       {ev.probe_log_alias && (
                         <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[#F3F4F6] px-2.5 py-1 text-[11px] text-[#374151]">
                           <Cpu className="h-3.5 w-3.5 text-[#6366F1]" />
-                          <span>已绑定实验监控：{ev.probe_log_alias}</span>
+                          <span>已绑定设备日志：{ev.probe_log_alias}</span>
                         </div>
                       )}
                     </div>

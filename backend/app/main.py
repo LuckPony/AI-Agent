@@ -69,7 +69,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="AI 首席幕僚与跨设备个人 Agent (V4)",
+    title="懂事助手与跨设备个人 Agent",
     version="1.0.0",
     lifespan=lifespan,
 )

@@ -685,7 +685,7 @@ async def bind_event_probe_alias(
     session: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> EventRead:
-    """为科研/实验类事件绑定或解绑只读日志检查器别名（提醒前自动附带巡检摘要）。"""
+    """为日程事件绑定或解绑只读设备日志别名（提醒前自动附带状态摘要）。"""
     repo = EventRepository(session)
     ev = await repo.get_by_id(event_id, owner_username=current_user)
     if ev is None:
@@ -698,7 +698,7 @@ async def bind_event_probe_alias(
         event=updated,
         change_type="update",
         old_snapshot=old_snap,
-        source_text=f"绑定实验日志别名：{alias or '已解绑'}",
+        source_text=f"绑定设备日志别名：{alias or '已解绑'}",
         actor=current_user,
     )
     return EventRead.model_validate(updated)

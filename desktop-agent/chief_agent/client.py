@@ -129,7 +129,7 @@ class DesktopAgentRuntime:
 
                 self._emit_status("pairing", f"等待确认配对码：{code}")
                 self._emit_notify(
-                    "AI 首席幕僚 · 等待绑定确认",
+                    "懂事助手 · 等待绑定确认",
                     f"配对码：{code}\n已在浏览器打开确认页，登录后点「确认绑定」即可。",
                 )
                 webbrowser.open(verify_url)
@@ -153,7 +153,7 @@ class DesktopAgentRuntime:
                         self.config.owner_username = str(pdata.get("owner_username") or "")
                         self.config.save()
                         self._emit_notify(
-                            "AI 首席幕僚 · 电脑绑定成功",
+                            "懂事助手 · 电脑绑定成功",
                             f"已绑定到账号 {self.config.owner_username}（{self.config.device_name}）！",
                         )
                         if self._reconnect_event:

@@ -98,7 +98,7 @@ def _format_ics_utc(dt: datetime) -> str:
     return utc_dt.strftime("%Y%m%dT%H%M%SZ")
 
 
-def build_ics_feed(events: list[Event], calendar_name: str = "AI 首席幕僚日程") -> str:
+def build_ics_feed(events: list[Event], calendar_name: str = "懂事助手日程") -> str:
     """生成标准 RFC 5545 iCalendar 订阅流，每条日程自动附带提前 10 分钟 VALARM 提醒。"""
     now_stamp = _format_ics_utc(datetime.now(UTC))
     lines = [

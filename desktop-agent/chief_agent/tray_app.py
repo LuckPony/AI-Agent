@@ -54,7 +54,7 @@ class ChiefTrayApp:
         self.icon = pystray.Icon(
             "chief_desktop_agent",
             icon=_create_status_icon("unbound"),
-            title="AI 首席幕僚 · 电脑端",
+            title="懂事助手 · 电脑端",
             menu=self._build_menu(),
         )
 
@@ -69,7 +69,7 @@ class ChiefTrayApp:
     def _handle_status_change(self, status: str, detail: str) -> None:
         with self._icon_lock:
             self.icon.icon = _create_status_icon(status)
-            self.icon.title = f"AI 首席幕僚 - {detail[:55]}"
+            self.icon.title = f"懂事助手 - {detail[:55]}"
             self.icon.menu = self._build_menu()
             try:
                 self.icon.update_menu()
@@ -103,7 +103,7 @@ class ChiefTrayApp:
         def _worker() -> None:
             selected = self._run_tk_dialog(
                 lambda _r: filedialog.askdirectory(
-                    title="选择允许 AI 首席幕僚访问的文件夹（沙箱目录）"
+                    title="选择允许懂事助手访问的文件夹（沙箱目录）"
                 )
             )
             if not selected:
@@ -153,7 +153,7 @@ class ChiefTrayApp:
             new_url = self._run_tk_dialog(
                 lambda _r: simpledialog.askstring(
                     "云端服务器地址",
-                    "请输入 AI 首席幕僚服务器地址（线上默认 https://assistance.mianba.vip）：",
+                    "请输入懂事助手服务器地址（线上默认 https://assistance.mianba.vip）：",
                     initialvalue=self.config.normalized_server_url(),
                 )
             )

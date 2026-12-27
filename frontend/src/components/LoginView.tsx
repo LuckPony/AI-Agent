@@ -174,11 +174,11 @@ export function LoginView() {
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-[#2563EB] shadow-sm">
                 <Sparkles className="h-4.5 w-4.5" />
               </div>
-              <span className="text-sm font-semibold tracking-wide">AI 首席幕僚</span>
+              <span className="text-sm font-semibold tracking-wide">懂事助手</span>
             </div>
 
             <h2 className="mt-8 text-[28px] font-bold leading-snug tracking-tight">
-              让日程、复盘与科研进度
+              让日程、安排与复盘
               <br />
               都在一句话里井然有序
             </h2>

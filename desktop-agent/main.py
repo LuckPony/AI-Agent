@@ -6,7 +6,7 @@ from chief_agent.tray_app import ChiefTrayApp
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="AI 首席幕僚跨设备桌面守护端")
+    parser = argparse.ArgumentParser(description="懂事助手跨设备桌面守护端")
     parser.add_argument(
         "--server",
         default=None,

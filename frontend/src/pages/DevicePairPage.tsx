@@ -86,8 +86,8 @@ export function DevicePairPage() {
       <div className="min-h-screen bg-[#F7F8FA]">
         <div className="bg-blue-600 px-4 py-2.5 text-center text-xs font-medium text-white">
           {initialCode
-            ? `请先登录你的 AI 首席幕僚账号，登录后即可一键绑定电脑（配对码：${initialCode}）`
-            : "请先登录你的 AI 首席幕僚账号，登录后即可绑定你的电脑"}
+            ? `请先登录你的懂事助手账号，登录后即可一键绑定电脑（配对码：${initialCode}）`
+            : "请先登录你的懂事助手账号，登录后即可绑定你的电脑"}
         </div>
         <LoginView />
       </div>
@@ -121,7 +121,7 @@ export function DevicePairPage() {
           <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-[#2563EB]">
             <Laptop className="h-7 w-7" />
           </div>
-          <h1 className="text-lg font-bold text-[#111827]">绑定你的电脑到 AI 首席幕僚</h1>
+          <h1 className="text-lg font-bold text-[#111827]">绑定你的电脑到懂事助手</h1>
           <p className="mt-1 text-xs text-[#6B7280]">
             零公网端口暴露 · 仅限当前账号可控 · 随时一键解绑
           </p>
@@ -236,7 +236,7 @@ export function DevicePairPage() {
                   <input
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
-                    placeholder="例如：实验室 4090 / 卧室主力机"
+                    placeholder="例如：书房台式机 / 办公室笔记本"
                     disabled={isExpired || isAlreadyBound}
                     className="w-full rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#111827] outline-none focus:border-[#2563EB] disabled:opacity-60"
                   />

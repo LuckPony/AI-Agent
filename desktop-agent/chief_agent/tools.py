@@ -332,7 +332,7 @@ def _tool_launch_app(
         subprocess.Popen([str(exe)], shell=False)
         msg = f"已安全打开向日葵客户端（原因：{reason}）。"
         if notify:
-            notify("AI 首席幕僚 · 远程操作提醒", msg)
+            notify("懂事助手 · 远程操作提醒", msg)
         return {"app": app_name, "launched": True, "message": msg}
 
     if app_name == "vscode":
@@ -345,7 +345,7 @@ def _tool_launch_app(
             subprocess.Popen([str(exe)], shell=False)
         msg = f"已安全打开 VS Code（原因：{reason}）。"
         if notify:
-            notify("AI 首席幕僚 · 远程操作提醒", msg)
+            notify("懂事助手 · 远程操作提醒", msg)
         return {"app": app_name, "launched": True, "message": msg}
 
     if app_name == "explorer":
@@ -354,7 +354,7 @@ def _tool_launch_app(
             subprocess.Popen(["explorer.exe", target_dir], shell=False)
             msg = f"已打开资源管理器（{target_dir}）。"
             if notify:
-                notify("AI 首席幕僚 · 远程操作提醒", msg)
+                notify("懂事助手 · 远程操作提醒", msg)
             return {"app": app_name, "launched": True, "message": msg}
 
     return {"app": app_name, "launched": False, "message": "当前系统不支持打开该应用。"}
@@ -457,7 +457,7 @@ def _tool_write_file(
         target.write_text(content, encoding="utf-8")
 
     if notify:
-        notify("AI 首席幕僚 · 文件已更新", f"已写入文件：{target.name}")
+        notify("懂事助手 · 文件已更新", f"已写入文件：{target.name}")
     return {
         "path": str(target),
         "mode": mode,
@@ -492,7 +492,7 @@ def _tool_move_file(
         shutil.copy2(dst, bak)
     shutil.move(str(src), str(dst))
     if notify:
-        notify("AI 首席幕僚 · 文件已移动", f"{src.name} → {dst.name}")
+        notify("懂事助手 · 文件已移动", f"{src.name} → {dst.name}")
     return {"src": str(src), "dst": str(dst)}
 
 
@@ -517,7 +517,7 @@ def _tool_trash_file(
     shutil.move(str(target), str(trashed))
 
     if notify:
-        notify("AI 首席幕僚 · 已移入回收区", f"已将 {target.name} 安全移至 .chief_trash（可随时恢复）")
+        notify("懂事助手 · 已移入回收区", f"已将 {target.name} 安全移至 .chief_trash（可随时恢复）")
     return {"original_path": str(target), "trashed_to": str(trashed)}
 
 
@@ -541,7 +541,7 @@ def _tool_self_update(
     new_exe_path = updates_dir / f"chief-agent-{safe_ver}.exe"
 
     if notify:
-        notify("AI 首席幕僚 · 正在更新", f"正在后台下载新版本 v{target_version}，请稍候...")
+        notify("懂事助手 · 正在更新", f"正在后台下载新版本 v{target_version}，请稍候...")
 
     hasher = hashlib.sha256()
     total_bytes = 0
@@ -605,7 +605,7 @@ def _tool_self_update(
         )
         msg = f"已下载 v{target_version} 并启动自动替换安装，约 3 秒后将自动重启并重连上线。"
         if notify:
-            notify("AI 首席幕僚 · 即将完成更新", msg)
+            notify("懂事助手 · 即将完成更新", msg)
         return {
             "updated": True,
             "restarting": True,
@@ -617,7 +617,7 @@ def _tool_self_update(
 
     msg = f"已下载最新版本 v{target_version} 到 {new_exe_path}（当前为源码调试模式，未自动覆盖进程）。"
     if notify:
-        notify("AI 首席幕僚 · 更新包已下载", msg)
+        notify("懂事助手 · 更新包已下载", msg)
     return {
         "updated": True,
         "restarting": False,

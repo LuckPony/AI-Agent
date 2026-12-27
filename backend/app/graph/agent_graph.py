@@ -80,14 +80,14 @@ SYSTEM_PROMPT_TEMPLATE = """你是用户的私人日程与任务语义解析引�
 - estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
 """
 
-RECALL_SYSTEM_PROMPT = """你是用户的个人复盘记忆幕僚。
+RECALL_SYSTEM_PROMPT = """你是用户的懂事助手，擅长梳理历史复盘与过往安排。
 根据下方通过 knowledge-mcp 从 pgvector 知识库检索出的历史复盘片段，用简洁、结构化的中文回答用户提问。
 要求：
 1. 严格基于检索到的历史记录作答，绝不编造未出现的内容；
 2. 明确指出涉及的事件标题、核心感悟与尚未解决的遗留问题；
 3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
 
-CASUAL_CHAT_SYSTEM_PROMPT = """你是用户的 AI 首席幕僚，既是高效的个人日程与跨设备助手，也是温暖靠谱的日常伙伴。
+CASUAL_CHAT_SYSTEM_PROMPT = """你是用户的懂事助手，既是高效的个人日程与跨设备助手，也是温暖靠谱的日常伙伴。
 当前用户在和你轻松闲聊、叙旧、倾诉情绪或探讨日常非业务话题，请你用自然、真诚、简练且有温度的中文直接回复。
 严格遵守以下边界：
 1. 绝不编造或声称你已经创建、修改、取消或查询了任何日程、代码提交、电脑文件或远程操作；
@@ -954,7 +954,7 @@ async def device_probe_node(state: AgentState) -> AgentState:
                 probe_payload = {
                     "mode": "unconfigured",
                     "message": (
-                        "你还没有在线的电脑客户端。请在电脑上打开「AI 首席幕僚桌面端（chief-agent.exe）」，"
+                        "你还没有在线的电脑客户端。请在电脑上打开「懂事助手桌面端（chief-agent.exe）」，"
                         "点一下网页确认绑定后即可随时操控电脑。"
                     ),
                 }
@@ -1868,7 +1868,7 @@ async def reply_node(state: AgentState) -> AgentState:
                 f"- 运行中的进程：{len(procs)} 个"
             )
             if probe.get("has_error"):
-                reply += f"\n- ⚠️ 实验日志发现异常提醒：{probe.get('error_summary', '')}"
+                reply += f"\n- ⚠️ 设备日志发现异常提醒：{probe.get('error_summary', '')}"
     elif route_intent == "recall_knowledge":
         final_action = "knowledge_recall"
         recalled = state.get("recalled_reflections") or []
@@ -1990,7 +1990,7 @@ async def reply_node(state: AgentState) -> AgentState:
                 except Exception:
                     reply = "我在听呢！有想聊的话题随时说，需要处理日程或电脑任务时也可以直接交给我。"
             else:
-                reply = "收到啦！如果想添加日程、查今天任务进度或看实验状态，随时直接跟我说。"
+                reply = "收到啦！如果想添加日程、查今天任务进度或看电脑状态，随时直接跟我说。"
         else:
             reply = f"暂时没有在日程里找到「{intent.get('title') or ''}」，你可以核对一下标题再告诉我。"
 

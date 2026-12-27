@@ -75,7 +75,7 @@ async def resolve_user_device_config(owner_username: str = "") -> dict[str, Any]
             "configured": True,
             "mcp_url": settings.mcp_device_url.strip(),
             "auth_token": settings.mcp_auth_token,
-            "device_name": device_name or "默认实验电脑",
+            "device_name": device_name or "默认电脑",
             "default_log_alias": default_log_alias or settings.device_default_log_alias.strip(),
             "allow_local_fallback": settings.mcp_auto_fallback_local,
             "error": None,

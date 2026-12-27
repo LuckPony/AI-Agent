@@ -83,7 +83,7 @@ class FeishuWebhookNotifier:
                     webhook_url,
                     json={
                         "msg_type": "text",
-                        "content": {"text": f"【AI 首席幕僚】{title}\n{body}"},
+                        "content": {"text": f"【懂事助手】{title}\n{body}"},
                     },
                 )
                 return resp.status_code == 200
@@ -97,7 +97,7 @@ class SMTPEmailNotifier:
 
     def _send_sync(self, title: str, body: str) -> None:
         msg = EmailMessage()
-        msg["Subject"] = f"【AI 首席幕僚】{title}"
+        msg["Subject"] = f"【懂事助手】{title}"
         msg["From"] = settings.smtp_from or settings.smtp_user
         msg["To"] = settings.smtp_to
         msg.set_content(body)

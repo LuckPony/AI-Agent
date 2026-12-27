@@ -96,8 +96,8 @@ const RECOMMENDED_TASKS: RecommendedTaskCard[] = [
   {
     id: "recall",
     title: "回顾历史复盘",
-    subtitle: "快速捞出上次会议与遗留问题",
-    prompt: "帮我回顾上次组会的复盘和遗留问题",
+    subtitle: "快速捞出上次安排与遗留事项",
+    prompt: "帮我回顾上次会议的复盘和遗留问题",
     tag: "记忆",
     accent: "hover:border-amber-300/90 hover:shadow-amber-500/10",
     iconBg: "bg-amber-50 text-amber-600",
@@ -293,7 +293,7 @@ export function UserChatTab({
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <h1 className="text-[15px] font-bold tracking-tight text-[#0F172A]">AI 首席幕僚</h1>
+              <h1 className="text-[15px] font-bold tracking-tight text-[#0F172A]">懂事助手</h1>
               <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
                 PRO
               </span>

@@ -87,7 +87,7 @@ export function ReflectionModal({
               required
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="例如：导师认可了第三章实验架构，但指出消融实验缺少基线对比..."
+              placeholder="例如：今天会议确认了下周里程碑，需要提前把方案和排期整理清楚..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-violet-500 focus:bg-white"
             />
           </div>
@@ -100,7 +100,7 @@ export function ReflectionModal({
               rows={2}
               value={issuesText}
               onChange={(e) => setIssuesText(e.target.value)}
-              placeholder={"补齐单模态基线对比实验\n确认 MCP Server 超时重试阈值"}
+              placeholder={"补齐下周方案细节\n确认合作方时间安排"}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-violet-500 focus:bg-white"
             />
           </div>
@@ -129,8 +129,8 @@ export function ReflectionModal({
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-violet-500 focus:bg-white"
               >
-                <option value="meeting">组会/会议</option>
-                <option value="research">科研/实验</option>
+                <option value="meeting">会议/沟通</option>
+                <option value="research">深度工作/学习</option>
                 <option value="interview">面试/求职</option>
                 <option value="general">通用事项</option>
               </select>

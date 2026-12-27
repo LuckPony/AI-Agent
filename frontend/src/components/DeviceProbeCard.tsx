@@ -51,7 +51,7 @@ export function DeviceProbeCard({
       {probe.active_processes.length > 0 && (
         <div className="mt-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
           <div className="mb-1 text-[11px] font-medium text-slate-400">
-            活跃 Python / 实验进程（{probe.active_processes.length}）
+            活跃 Python / 后台进程（{probe.active_processes.length}）
           </div>
           <div className="max-h-24 space-y-0.5 overflow-y-auto font-mono text-[10px] text-slate-300">
             {probe.active_processes.map((proc, idx) => (
