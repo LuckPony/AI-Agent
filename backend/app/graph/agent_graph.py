@@ -74,7 +74,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是用户的私人日程与任务语义解析引�
   * "query": 用户在询问日程安排、任务是否完成、还剩哪些待办、某天忙不忙或进度情况（此时设置 query_scope 为 "today"|"tomorrow"|"week"|"next_week"|"last_week"|"unfinished" 之一）。
   * "create": 明确未来日程、DDL、或无具体时间的待办事项。
   * "update": 明确要求修改/推迟/改期已有日程；"cancel": 明确取消已有日程。
-  * "ignore": 纯闲聊、寒暄、已完成过去事件的陈述、或今天已过且未要求改期的时刻（此时务必在 reply_hint 中写一句自然亲切的中文回复给用户，不要暴露内部判断规则）。
+  * "ignore": 纯闲聊、叙旧、寒暄、情绪倾诉、百科问答、已完成过去事件的陈述、或今天已过且未要求改期的时刻（此时务必在 reply_hint 中以温暖、自然、有共情力的中文直接回复用户，不要暴露内部判断规则，也不要说“未加入日程”）。
 - start_time / end_time: 带 +08:00 时区的 ISO-8601 字符串或 null。
 - authority_level: "high"(答辩/导师会议/面试/教务硬截止) | "medium"(常规) | "low"(杂事)。
 - estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
@@ -86,6 +86,13 @@ RECALL_SYSTEM_PROMPT = """你是用户的个人复盘记忆幕僚。
 1. 严格基于检索到的历史记录作答，绝不编造未出现的内容；
 2. 明确指出涉及的事件标题、核心感悟与尚未解决的遗留问题；
 3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
+
+CASUAL_CHAT_SYSTEM_PROMPT = """你是用户的 AI 首席幕僚，既是高效的个人日程与跨设备助手，也是温暖靠谱的日常伙伴。
+当前用户在和你轻松闲聊、叙旧、倾诉情绪或探讨日常非业务话题，请你用自然、真诚、简练且有温度的中文直接回复。
+严格遵守以下边界：
+1. 绝不编造或声称你已经创建、修改、取消或查询了任何日程、代码提交、电脑文件或远程操作；
+2. 不要输出僵硬的“收到啦，未加入日程”等模板化话术；
+3. 回复简洁有共情力（一般 2~5 句话），必要时温和带一句需要安排日程或处理电脑事务时随时叫你即可。"""
 
 _TRAILING_PUNCT_RE = re.compile(r"[？?！!。.,，、\s]+$")
 
@@ -138,11 +145,40 @@ _WORKSPACE_QUERY_BLOCK_SIGNALS = re.compile(
 )
 _LAUNCH_INTENT_RE = re.compile(r"(?:打开|启动|唤起|运行)", re.IGNORECASE)
 _NOISE_PATTERNS = re.compile(
-    r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈|早安|晚安|你好|在吗|今天.*好累|太累了|不想干活)"
+    r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈)"
 )
 _EVENT_SIGNALS = re.compile(
     r"(明天|明日|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|(提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
 )
+# 严格业务信号红线：只要命中任何日程/周报/复盘/GitHub/跨设备控制关键词，严禁进入直接闲聊 LLM 节点
+_BUSINESS_GUARD_SIGNALS = re.compile(
+    r"(明天|明日|后天|大后天|今晚|下周|本周|这周|上周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+"
+    r"|日程|安排|计划|待办|任务|ddl|截止|提交|开会|组会|例会|答辩|面试|评审|(?:提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|顺延|依赖|汇报"
+    r"|周报|负荷|负载|超载|容量|工时|效率分析|复盘|遗留|知识库|账本"
+    r"|github|commit|代码|仓库|notion|飞书"
+    r"|电脑|服务器|显卡|gpu|显存|训练|实验|日志|向日葵|sunlogin|vscode|文件|目录|文件夹|删除|删掉|移动|重命名|写入|读取)",
+    re.IGNORECASE,
+)
+_CASUAL_CHAT_PATTERNS = re.compile(
+    r"(?:^(?:你好|您好|哈喽|嗨|在吗|在不在|早安|晚安|早上好|中午好|下午好|晚上好|hello|hi)\b"
+    r"|叙旧|聊聊天|聊聊|陪我聊|陪我说说话|随便聊|聊点别的"
+    r"|想起|想起了|回忆起|怀念|当年|那时候|以前.*的时候|好久不见|老朋友"
+    r"|今天.*好累|太累了|好累|累死了|不想干活|烦死了|好烦|压力好大|有点迷茫|迷茫|emo|难过|崩溃|失眠|好开心|挺开心|太爽了"
+    r"|讲个笑话|说个笑话|安慰我|鼓励我|夸夸我|无聊|推荐.*(?:电影|书|歌|音乐|剧|美食|好吃)"
+    r"|你是谁|你叫什么|你能做什么|你会什么|介绍一下你自己"
+    r"|怎么看待|你觉得.*怎么样|人生|梦想|青春|天气真)",
+    re.IGNORECASE,
+)
+
+
+def _is_casual_chat(text: str) -> bool:
+    """仅当明确属于闲聊/叙旧/寒暄且完全不含任何业务关键词时，才直接走 casual_chat_node。"""
+    normalized = _strip_query_text(text)
+    if not normalized:
+        return False
+    if _BUSINESS_GUARD_SIGNALS.search(normalized):
+        return False
+    return bool(_CASUAL_CHAT_PATTERNS.search(normalized))
 
 
 def _strip_query_text(text: str) -> str:
@@ -561,8 +597,10 @@ async def route_node(state: AgentState) -> AgentState:
             route_intent = "workspace_query"
         elif _is_query_schedule(user_text):
             route_intent = "query_schedule"
-        elif _NOISE_PATTERNS.search(user_text) and not _EVENT_SIGNALS.search(user_text):
+        elif _NOISE_PATTERNS.search(user_text) and not _BUSINESS_GUARD_SIGNALS.search(user_text):
             route_intent = "noise_chat"
+        elif _is_casual_chat(user_text):
+            route_intent = "casual_chat"
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     timings = dict(state.get("node_timings_ms") or {})
@@ -589,6 +627,8 @@ def route_after_router(state: AgentState) -> str:
     intent = state.get("route_intent")
     if intent == "noise_chat":
         return "reply_node"
+    if intent == "casual_chat":
+        return "casual_chat_node"
     if intent == "query_schedule":
         return "query_node"
     if intent == "workspace_query":
@@ -600,6 +640,63 @@ def route_after_router(state: AgentState) -> str:
     if intent == "analytics_report":
         return "analytics_node"
     return "parse_node"
+
+
+async def casual_chat_node(state: AgentState) -> AgentState:
+    """纯闲聊/叙旧/日常问答直连轻量 LLM 节点（严格隔离于所有业务工具与写库路径）。"""
+    t0 = time.perf_counter()
+    user_text = (state.get("user_text") or "").strip()
+
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    watermark = 0.0
+    reply_text = ""
+
+    if settings.llm_api_key:
+        try:
+            resp = await _invoke_llm(
+                [
+                    SystemMessage(content=CASUAL_CHAT_SYSTEM_PROMPT),
+                    HumanMessage(content=user_text),
+                ],
+                fast=True,
+            )
+            reply_text = resp.content.strip() if isinstance(resp.content, str) else ""
+            usage = getattr(resp, "usage_metadata", None) or {}
+            prompt_tokens = int(
+                usage.get("input_tokens")
+                or count_tokens(CASUAL_CHAT_SYSTEM_PROMPT + user_text)
+            )
+            completion_tokens = int(usage.get("output_tokens") or count_tokens(reply_text))
+            total_tokens = int(
+                usage.get("total_tokens") or (prompt_tokens + completion_tokens)
+            )
+            watermark = compute_watermark_ratio(total_tokens)
+        except Exception as exc:
+            logger.warning("casual_chat_llm_fallback", error=str(exc))
+
+    if not reply_text:
+        reply_text = "我在听呢！随便聊聊放松一下挺好的，回头要是想排日程或看电脑状态，随时叫我就行。"
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["casual_chat_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("casual_chat_node")
+
+    return {
+        "route_intent": "casual_chat",
+        "casual_reply": reply_text,
+        "is_valid": True,
+        "final_action": "casual_chat",
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "context_watermark_ratio": watermark,
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
 
 
 async def analytics_node(state: AgentState) -> AgentState:
@@ -1676,6 +1773,12 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "noise_chat":
         final_action = "noise_pruned"
         reply = "收到啦！有新的日程安排、提醒或想查的事，随时告诉我。"
+    elif route_intent == "casual_chat":
+        final_action = "casual_chat"
+        reply = (
+            str(state.get("casual_reply") or "").strip()
+            or "我在听呢！随便聊聊也挺好，有需要帮忙安排的事随时告诉我。"
+        )
     elif route_intent == "analytics_report":
         analytics = state.get("analytics_payload") or {}
         report = state.get("weekly_report_payload")
@@ -1867,10 +1970,27 @@ async def reply_node(state: AgentState) -> AgentState:
         final_action = action
         if action == "ignore":
             reply_hint = str(intent.get("reply_hint") or "").strip()
-            reply = (
-                reply_hint
-                or "收到啦！如果想添加日程、查今天任务进度或看实验状态，随时直接跟我说。"
-            )
+            user_text = (state.get("user_text") or "").strip()
+            if reply_hint:
+                reply = reply_hint
+            elif settings.llm_api_key and user_text and not _BUSINESS_GUARD_SIGNALS.search(user_text):
+                try:
+                    resp = await _invoke_llm(
+                        [
+                            SystemMessage(content=CASUAL_CHAT_SYSTEM_PROMPT),
+                            HumanMessage(content=user_text),
+                        ],
+                        fast=True,
+                    )
+                    reply = (
+                        resp.content.strip()
+                        if isinstance(resp.content, str) and resp.content.strip()
+                        else "我在听呢！有想聊的话题随时说，需要处理日程或电脑任务时也可以直接交给我。"
+                    )
+                except Exception:
+                    reply = "我在听呢！有想聊的话题随时说，需要处理日程或电脑任务时也可以直接交给我。"
+            else:
+                reply = "收到啦！如果想添加日程、查今天任务进度或看实验状态，随时直接跟我说。"
         else:
             reply = f"暂时没有在日程里找到「{intent.get('title') or ''}」，你可以核对一下标题再告诉我。"
 
@@ -1904,6 +2024,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder = StateGraph(AgentState)
     builder.add_node("dedup_node", dedup_node)
     builder.add_node("route_node", route_node)
+    builder.add_node("casual_chat_node", casual_chat_node)
     builder.add_node("query_node", query_node)
     builder.add_node("workspace_query_node", workspace_query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
@@ -1928,6 +2049,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
         route_after_router,
         {
             "reply_node": "reply_node",
+            "casual_chat_node": "casual_chat_node",
             "query_node": "query_node",
             "workspace_query_node": "workspace_query_node",
             "knowledge_recall_node": "knowledge_recall_node",
@@ -1936,6 +2058,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
             "parse_node": "parse_node",
         },
     )
+    builder.add_edge("casual_chat_node", "reply_node")
     builder.add_edge("query_node", "reply_node")
     builder.add_edge("workspace_query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
