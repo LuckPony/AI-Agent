@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     minio_secret_key: str = "minioadmin_change_me"
     minio_bucket: str = "chief-of-staff-media"
     minio_secure: bool = False
+    minio_public_secure: bool | None = None
 
     # 单用户 JWT 鉴权 & 独立 .ics 日历订阅令牌
     jwt_secret_key: str = "dev-insecure-secret-key-please-change-in-production-32chars"

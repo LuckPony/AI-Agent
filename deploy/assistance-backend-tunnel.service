@@ -6,7 +6,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ssh -NT -i /etc/mianba-web/backend_ed25519 -p 37777 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/mianba-web/backend_known_hosts -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:23444:127.0.0.1:23444 root@103.236.92.40
+ExecStart=/usr/bin/ssh -NT -i /etc/mianba-web/backend_ed25519 -p 37777 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/mianba-web/backend_known_hosts -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:23444:127.0.0.1:23444 -L 127.0.0.1:23445:127.0.0.1:9000 root@103.236.92.40
 Restart=always
 RestartSec=5
 NoNewPrivileges=true

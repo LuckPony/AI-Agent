@@ -46,7 +46,7 @@ Push-Location $RepoRoot
 try {
     if (Test-Path $TarPath) { Remove-Item $TarPath -Force }
     Write-Host "==> [3/5] 打包 frontend/dist..." -ForegroundColor Cyan
-    tar -C (Join-Path $FrontendDir "dist") -czf $TarPath .
+    tar -C "frontend/dist" -czf "assistance-dist.tar.gz" .
     if ($LASTEXITCODE -ne 0) { throw "tar 打包前端产物失败 (exit $LASTEXITCODE)" }
 
     Write-Host "==> [4/5] 上传前端产物、SSH 隧道服务与 Nginx 配置..." -ForegroundColor Cyan
@@ -72,9 +72,15 @@ $RemoteScript = @'
 set -euo pipefail
 sed -i 's/\r$//' /etc/systemd/system/assistance-backend-tunnel.service /etc/nginx/conf.d/assistance.mianba.vip.conf
 
-rm -rf /opt/assistance-web/current/*
-tar -xzf /opt/assistance-web/assistance-dist.tar.gz -C /opt/assistance-web/current
+rm -rf /opt/assistance-web/staging /opt/assistance-web/prev
+mkdir -p /opt/assistance-web/staging
+tar -xzf /opt/assistance-web/assistance-dist.tar.gz -C /opt/assistance-web/staging
 rm -f /opt/assistance-web/assistance-dist.tar.gz
+if [ -d /opt/assistance-web/current ]; then
+  mv /opt/assistance-web/current /opt/assistance-web/prev
+fi
+mv /opt/assistance-web/staging /opt/assistance-web/current
+rm -rf /opt/assistance-web/prev
 
 systemctl daemon-reload
 systemctl enable --now assistance-backend-tunnel.service
@@ -92,7 +98,7 @@ else
 fi
 
 echo "--- 公网 HTTPS 检测 (https://assistance.mianba.vip/api/health) ---"
-if curl -kfsS https://assistance.mianba.vip/api/health; then
+if curl -fsS https://assistance.mianba.vip/api/health; then
   echo ""
 else
   echo "提示：请确认 DNS 已将 assistance.mianba.vip 解析到 106.14.143.151 且后端已就绪。"
