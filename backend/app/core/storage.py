@@ -39,12 +39,17 @@ class MinIOStorageService:
             secure=settings.minio_secure,
             region="us-east-1",
         )
-        # 使用公网/浏览器可达端点签发预签名 URL，指定 region 避免额外的区域探测请求
+        # 使用公网/浏览器可达端点签发预签名 URL，允许内外网独立控制 HTTP/HTTPS
+        public_secure = (
+            settings.minio_secure
+            if settings.minio_public_secure is None
+            else settings.minio_public_secure
+        )
         self._presign_client = Minio(
             endpoint=settings.minio_public_endpoint,
             access_key=settings.minio_access_key,
             secret_key=settings.minio_secret_key,
-            secure=settings.minio_secure,
+            secure=public_secure,
             region="us-east-1",
         )
 

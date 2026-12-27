@@ -28,7 +28,7 @@ Push-Location $RepoRoot
 try {
     if (Test-Path $TarPath) { Remove-Item $TarPath -Force }
     Write-Host "==> [1/5] 打包后端代码与文档（排除 .venv/.env/缓存）..." -ForegroundColor Cyan
-    tar --exclude='backend/.venv' --exclude='backend/.env' --exclude='backend/__pycache__' --exclude='backend/.pytest_cache' --exclude='backend/.mypy_cache' --exclude='backend/.ruff_cache' --exclude='**/__pycache__' -czf $TarPath backend docs
+    tar --exclude='backend/.venv' --exclude='backend/.env' --exclude='backend/__pycache__' --exclude='backend/.pytest_cache' --exclude='backend/.mypy_cache' --exclude='backend/.ruff_cache' --exclude='**/__pycache__' -czf "assistance-backend.tar.gz" backend docs
     if ($LASTEXITCODE -ne 0) { throw "tar 打包失败 (exit $LASTEXITCODE)" }
 
     Write-Host "==> [2/5] 创建远端目录 /opt/assistance..." -ForegroundColor Cyan
@@ -49,6 +49,7 @@ $PrepareScript = @'
 set -euo pipefail
 cd /opt/assistance
 sed -i 's/\r$//' docker-compose.assistance.yml backend.env.prod.template
+rm -rf /opt/assistance/backend/app /opt/assistance/backend/alembic
 tar -xzf assistance-backend.tar.gz
 rm -f assistance-backend.tar.gz
 
@@ -67,7 +68,7 @@ fi
 if [ ! -f /opt/assistance/backend/.env ]; then
   cp backend.env.prod.template /opt/assistance/backend/.env
   python3 - <<'PY'
-import pathlib, secrets, subprocess
+import pathlib, secrets, subprocess, urllib.parse
 
 def inspect_env(container: str) -> dict[str, str]:
     out = subprocess.check_output(
@@ -83,11 +84,15 @@ def inspect_env(container: str) -> dict[str, str]:
 
 pg_env = inspect_env("mianba-postgres-1")
 minio_env = inspect_env("mianba-minio-1")
+redis_env = inspect_env("mianba-redis-1")
+
+pg_raw = pg_env.get("POSTGRES_PASSWORD", "CHANGE_PG_PASSWORD")
+pg_encoded = urllib.parse.quote(pg_raw, safe="") if pg_raw != "CHANGE_PG_PASSWORD" else pg_raw
 
 p = pathlib.Path("/opt/assistance/backend/.env")
 content = p.read_text(encoding="utf-8")
 replacements = {
-    "CHANGE_PG_PASSWORD": pg_env.get("POSTGRES_PASSWORD", "CHANGE_PG_PASSWORD"),
+    "CHANGE_PG_PASSWORD": pg_encoded,
     "CHANGE_MINIO_USER": minio_env.get("MINIO_ROOT_USER", "minioadmin"),
     "CHANGE_MINIO_PASSWORD": minio_env.get("MINIO_ROOT_PASSWORD", "CHANGE_MINIO_PASSWORD"),
     "CHANGE_JWT_SECRET_KEY": secrets.token_urlsafe(32),
@@ -97,6 +102,10 @@ replacements = {
 }
 for k, v in replacements.items():
     content = content.replace(k, v)
+redis_pwd = redis_env.get("REDIS_PASSWORD", "").strip()
+if redis_pwd:
+    redis_enc = urllib.parse.quote(redis_pwd, safe="")
+    content = content.replace("REDIS_URL=redis://mianba-redis-1:6379/1", f"REDIS_URL=redis://:{redis_enc}@mianba-redis-1:6379/1")
 p.write_text(content, encoding="utf-8")
 PY
   echo "__ENV_INIT_REQUIRED__"
