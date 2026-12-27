@@ -549,3 +549,233 @@ async def test_weekly_report_briefing_and_evidence_use_user_github(
     data = resp.json()
     assert any(item["source"] == "github" for item in data["items"])
     assert recorded_owners == [alice_email, alice_email, alice_email]
+
+
+def test_detect_github_query_scope_calendar_week_vs_7d() -> None:
+    from app.services.github_query_service import _detect_github_query_scope
+
+    assert _detect_github_query_scope("这周我commit了多少次") == "week"
+    assert _detect_github_query_scope("本周提交了多少代码") == "week"
+    assert _detect_github_query_scope("近7天提交了多少次") == "recent_7d"
+    assert _detect_github_query_scope("最近7天 commit 统计") == "recent_7d"
+    assert _detect_github_query_scope("今天commit了几次") == "today"
+    assert _detect_github_query_scope("我现在绑定github了吗") == "status"
+
+
+@pytest.mark.asyncio
+async def test_query_user_github_exact_counts_no_30_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.core.crypto import encrypt_secret
+    from app.services import github_query_service as gh_mod
+
+    alice_id = uuid.uuid4()
+    alice_email = "luckpony@example.com"
+    tok = "gho_exact_count_test_token"
+
+    def make_fake_env(repo_name: str = ""):
+        class FakeSessionCM:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *_args):
+                return False
+
+        class FakeUserRepo:
+            def __init__(self, _session):
+                pass
+
+            async def get_by_username(self, _u: str):
+                return SimpleNamespace(id=alice_id, username=alice_email)
+
+        class FakeIntRepo:
+            def __init__(self, _session):
+                pass
+
+            async def get_by_provider(self, _uid, _prov: str):
+                return SimpleNamespace(
+                    user_id=alice_id,
+                    provider="github",
+                    is_enabled=True,
+                    config_json={"auth_mode": "oauth", "github_login": "LuckPony", "repo": repo_name},
+                    encrypted_secret=encrypt_secret(tok, aad=f"{alice_id}:github"),
+                    secret_mask="gho_****oken",
+                )
+
+            def get_decrypted_secret(self, record):
+                from app.repositories.user_repo import IntegrationRepository
+
+                return IntegrationRepository.get_decrypted_secret(self, record)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(gh_mod, "AsyncSessionLocal", lambda: FakeSessionCM())
+        monkeypatch.setattr(gh_mod, "UserRepository", FakeUserRepo)
+        monkeypatch.setattr(gh_mod, "IntegrationRepository", FakeIntRepo)
+
+    class FakeResp:
+        def __init__(self, status_code: int, body):
+            self.status_code = status_code
+            self._body = body
+
+        @property
+        def is_success(self) -> bool:
+            return 200 <= self.status_code < 300
+
+        def json(self):
+            return self._body
+
+        def raise_for_status(self):
+            pass
+
+    # 场景 1：GraphQL 返回精确 42 次 + 仓库分布，search 只回传前 10 条预览
+    make_fake_env(repo_name="")
+    captured_search_q: list[str] = []
+
+    class FakeGqlClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url: str, json=None):
+            assert "/graphql" in url
+            assert "+08:00" in str((json or {}).get("variables", {}).get("from", ""))
+            return FakeResp(
+                200,
+                {
+                    "data": {
+                        "viewer": {
+                            "login": "LuckPony",
+                            "contributionsCollection": {
+                                "totalCommitContributions": 35,
+                                "restrictedContributionsCount": 7,
+                                "commitContributionsByRepository": [
+                                    {
+                                        "repository": {"nameWithOwner": "LuckPony/AI-Agent"},
+                                        "contributions": {"totalCount": 30},
+                                    },
+                                    {
+                                        "repository": {"nameWithOwner": "LuckPony/notes"},
+                                        "contributions": {"totalCount": 12},
+                                    },
+                                ],
+                            },
+                        }
+                    }
+                },
+            )
+
+        async def get(self, url: str, params=None):
+            if "/search/commits" in url:
+                captured_search_q.append(str((params or {}).get("q", "")))
+                return FakeResp(
+                    200,
+                    {
+                        "total_count": 42,
+                        "items": [
+                            {
+                                "sha": f"sha{i:040d}",
+                                "html_url": f"https://github.com/LuckPony/AI-Agent/commit/{i}",
+                                "commit": {
+                                    "message": f"commit {i}",
+                                    "committer": {"date": "2026-12-27T08:00:00Z"},
+                                },
+                                "repository": {"full_name": "LuckPony/AI-Agent"},
+                            }
+                            for i in range(10)
+                        ],
+                    },
+                )
+            return FakeResp(200, [])
+
+    monkeypatch.setattr(gh_mod.httpx, "AsyncClient", FakeGqlClient)
+    res_gql = await gh_mod.query_user_github_status_and_commits(alice_email, "这周我commit了多少次")
+    assert res_gql["commit_count"] == 42
+    assert len(res_gql["repo_breakdown"]) == 2
+    assert res_gql["repo_breakdown"][0] == {"repo": "LuckPony/AI-Agent", "count": 30}
+    assert "+08:00" in captured_search_q[0]
+
+    # 场景 2：GraphQL 失败时，回退 search/commits 的 total_count=47（绝不截断为 30）
+    class FakeSearchFallbackClient(FakeGqlClient):
+        async def post(self, url: str, json=None):
+            _ = (url, json)
+            return FakeResp(500, {})
+
+        async def get(self, url: str, params=None):
+            if "/search/commits" in url:
+                captured_search_q.append(str((params or {}).get("q", "")))
+                return FakeResp(
+                    200,
+                    {
+                        "total_count": 47,
+                        "items": [
+                            {
+                                "sha": f"fb{i:040d}",
+                                "html_url": "",
+                                "commit": {
+                                    "message": f"fb commit {i}",
+                                    "committer": {"date": "2026-12-27T08:00:00Z"},
+                                },
+                                "repository": {"full_name": "LuckPony/AI-Agent"},
+                            }
+                            for i in range(30)
+                        ],
+                    },
+                )
+            return FakeResp(200, [])
+
+    monkeypatch.setattr(gh_mod.httpx, "AsyncClient", FakeSearchFallbackClient)
+    res_fb = await gh_mod.query_user_github_status_and_commits(alice_email, "这周我commit了多少次")
+    assert res_fb["commit_count"] == 47
+    assert "+08:00" in captured_search_q[-1]
+
+    # 场景 3：指定仓库自动分页（第 1 页 100 条 + 第 2 页 15 条 = 115 条）
+    make_fake_env(repo_name="alice/lab")
+
+    class FakePaginatedRepoClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, url: str, params=None):
+            assert "/repos/alice/lab/commits" in url
+            page = int((params or {}).get("page", 1))
+            if page == 1:
+                return FakeResp(
+                    200,
+                    [
+                        {
+                            "sha": f"p1_{i:037d}",
+                            "html_url": "",
+                            "commit": {"message": f"m {i}", "author": {"date": "2026-12-26T10:00:00Z"}},
+                        }
+                        for i in range(100)
+                    ],
+                )
+            if page == 2:
+                return FakeResp(
+                    200,
+                    [
+                        {
+                            "sha": f"p2_{i:037d}",
+                            "html_url": "",
+                            "commit": {"message": f"m2 {i}", "author": {"date": "2026-12-25T10:00:00Z"}},
+                        }
+                        for i in range(15)
+                    ],
+                )
+            return FakeResp(200, [])
+
+    monkeypatch.setattr(gh_mod.httpx, "AsyncClient", FakePaginatedRepoClient)
+    res_repo = await gh_mod.query_user_github_status_and_commits(alice_email, "本周提交了多少次")
+    assert res_repo["commit_count"] == 115

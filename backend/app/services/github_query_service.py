@@ -18,13 +18,51 @@ _COMMIT_INTENT_RE = re.compile(
     r"(commit|提交|push|推送代码|代码记录|写了多少代码|改了多少次)",
     re.IGNORECASE,
 )
-_WEEK_SCOPE_RE = re.compile(r"(本周|这周|一周|近\s*7\s*天|最近\s*7\s*天|七天)")
+_RECENT_7D_RE = re.compile(r"(近\s*7\s*天|最近\s*7\s*天|过去\s*7\s*天|过去一周|七天)")
+_WEEK_SCOPE_RE = re.compile(r"(本周|这周|这一周|一周)")
+
+_GITHUB_CONTRIBUTIONS_QUERY = """
+query($from: DateTime!, $to: DateTime!) {
+  viewer {
+    login
+    contributionsCollection(from: $from, to: $to) {
+      totalCommitContributions
+      restrictedContributionsCount
+      commitContributionsByRepository(maxRepositories: 25) {
+        repository {
+          nameWithOwner
+        }
+        contributions {
+          totalCount
+        }
+      }
+    }
+  }
+}
+"""
 
 
 def _detect_github_query_scope(query_text: str) -> str:
     if _COMMIT_INTENT_RE.search(query_text):
-        return "week" if _WEEK_SCOPE_RE.search(query_text) else "today"
+        if _RECENT_7D_RE.search(query_text):
+            return "recent_7d"
+        if _WEEK_SCOPE_RE.search(query_text):
+            return "week"
+        return "today"
     return "status"
+
+
+def _compute_query_window(scope: str) -> tuple[datetime, datetime, str]:
+    now_local = get_now().astimezone(get_local_tz())
+    if scope == "week":
+        monday = now_local.date() - timedelta(days=now_local.weekday())
+        since_dt = datetime(monday.year, monday.month, monday.day, 0, 0, 0, tzinfo=get_local_tz())
+        return since_dt, now_local, f"本周（{monday.strftime('%m/%d')} 至今）"
+    if scope == "recent_7d":
+        since_dt = now_local - timedelta(days=7)
+        return since_dt, now_local, "近 7 天"
+    since_dt = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return since_dt, now_local, f"今天（{now_local.strftime('%m/%d')}）"
 
 
 def _parse_iso_dt(raw: str | None) -> datetime | None:
@@ -41,9 +79,9 @@ async def query_user_github_status_and_commits(
     owner_username: str,
     query_text: str,
 ) -> dict[str, Any]:
-    """按当前租户读取加密存储的 GitHub 凭据，查询绑定状态与今日/本周 Commit 统计。"""
+    """按当前租户读取加密存储的 GitHub 凭据，查询绑定状态与精确 Commit 统计（支持 GraphQL 跨仓库聚合与分页）。"""
     scope = _detect_github_query_scope(query_text)
-    since_label = "本周（近 7 天）" if scope == "week" else "今天"
+    since_dt, until_dt, since_label = _compute_query_window(scope)
 
     async with AsyncSessionLocal() as session:
         user = await UserRepository(session).get_by_username(owner_username)
@@ -58,6 +96,7 @@ async def query_user_github_status_and_commits(
                 "secret_mask": None,
                 "commit_count": 0,
                 "commits": [],
+                "repo_breakdown": [],
                 "error": None,
             }
 
@@ -74,6 +113,7 @@ async def query_user_github_status_and_commits(
                 "secret_mask": None,
                 "commit_count": 0,
                 "commits": [],
+                "repo_breakdown": [],
                 "error": None,
             }
 
@@ -94,6 +134,7 @@ async def query_user_github_status_and_commits(
                 "secret_mask": None,
                 "commit_count": 0,
                 "commits": [],
+                "repo_breakdown": [],
                 "error": None,
             }
 
@@ -118,6 +159,7 @@ async def query_user_github_status_and_commits(
                     "secret_mask": secret_mask,
                     "commit_count": 0,
                     "commits": [],
+                    "repo_breakdown": [],
                     "error": "已保存 GitHub 凭据，但解密失败，请重新授权或重新填写访问令牌。",
                 }
 
@@ -131,20 +173,16 @@ async def query_user_github_status_and_commits(
         "secret_mask": secret_mask,
         "commit_count": 0,
         "commits": [],
+        "repo_breakdown": [],
         "error": None,
     }
 
     if scope == "status":
         return base_result
 
-    now_local = get_now().astimezone(get_local_tz())
-    since_dt = (
-        now_local - timedelta(days=7)
-        if scope == "week"
-        else now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    )
+    since_iso_local = since_dt.isoformat(timespec="seconds")
+    until_iso_local = until_dt.isoformat(timespec="seconds")
     since_utc_iso = since_dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
-    since_date_str = since_dt.strftime("%Y-%m-%d")
 
     headers = {"Accept": "application/vnd.github+json"}
     if token:
@@ -152,9 +190,12 @@ async def query_user_github_status_and_commits(
 
     commits: list[dict[str, str]] = []
     seen_shas: set[str] = set()
+    repo_breakdown: list[dict[str, Any]] = []
+    gql_total: int | None = None
+    search_total = 0
 
     try:
-        async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
             if not github_login and token:
                 me_resp = await client.get("https://api.github.com/user")
                 if me_resp.status_code == 401:
@@ -165,112 +206,176 @@ async def query_user_github_status_and_commits(
                     base_result["github_login"] = github_login
 
             if repo and "/" in repo:
-                resp = await client.get(
-                    f"https://api.github.com/repos/{repo}/commits",
-                    params={"since": since_utc_iso, "per_page": 50},
-                )
-                if resp.status_code == 401:
-                    base_result["error"] = "GitHub 授权已失效，请重新授权后再查询。"
-                    return base_result
-                if resp.status_code == 404:
-                    base_result["error"] = f"未能访问仓库 `{repo}`，请检查仓库名或授权范围。"
-                    return base_result
-                resp.raise_for_status()
-                for item in resp.json():
-                    sha = str(item.get("sha") or "")[:7]
-                    if sha and sha in seen_shas:
-                        continue
-                    if sha:
-                        seen_shas.add(sha)
-                    commit_obj = item.get("commit") or {}
-                    msg = str(commit_obj.get("message") or "").splitlines()[0].strip()
-                    author_date = str((commit_obj.get("author") or {}).get("date") or "")
-                    commits.append(
-                        {
-                            "sha": sha,
-                            "message": msg or "（无提交说明）",
-                            "repo": repo,
-                            "url": str(item.get("html_url") or ""),
-                            "date": author_date,
-                        }
+                # 精确分页拉取指定仓库（最多 10 页 * 100 条 = 1000 条）
+                for page in range(1, 11):
+                    resp = await client.get(
+                        f"https://api.github.com/repos/{repo}/commits",
+                        params={"since": since_utc_iso, "per_page": 100, "page": page},
                     )
-            elif github_login:
-                ev_resp = await client.get(
-                    f"https://api.github.com/users/{github_login}/events",
-                    params={"per_page": 100},
+                    if resp.status_code == 401:
+                        base_result["error"] = "GitHub 授权已失效，请重新授权后再查询。"
+                        return base_result
+                    if resp.status_code == 404:
+                        base_result["error"] = f"未能访问仓库 `{repo}`，请检查仓库名或授权范围。"
+                        return base_result
+                    resp.raise_for_status()
+                    page_items = resp.json()
+                    if not isinstance(page_items, list) or not page_items:
+                        break
+                    for item in page_items:
+                        full_sha = str(item.get("sha") or "")
+                        if full_sha and full_sha in seen_shas:
+                            continue
+                        if full_sha:
+                            seen_shas.add(full_sha)
+                        commit_obj = item.get("commit") or {}
+                        msg = str(commit_obj.get("message") or "").splitlines()[0].strip()
+                        author_date = str((commit_obj.get("author") or {}).get("date") or "")
+                        commits.append(
+                            {
+                                "sha": full_sha[:7],
+                                "message": msg or "（无提交说明）",
+                                "repo": repo,
+                                "url": str(item.get("html_url") or ""),
+                                "date": author_date,
+                            }
+                        )
+                    if len(page_items) < 100:
+                        break
+                exact_count = len(commits)
+            else:
+                # 跨仓库个人统计：优先用 GraphQL contributionsCollection 获取准确总数与仓库分布
+                if token:
+                    try:
+                        gql_resp = await client.post(
+                            "https://api.github.com/graphql",
+                            json={
+                                "query": _GITHUB_CONTRIBUTIONS_QUERY,
+                                "variables": {"from": since_iso_local, "to": until_iso_local},
+                            },
+                        )
+                        if gql_resp.status_code == 401:
+                            base_result["error"] = "GitHub 授权已失效，请重新授权后再查询。"
+                            return base_result
+                        if gql_resp.is_success:
+                            gql_body = gql_resp.json()
+                            viewer = (gql_body.get("data") or {}).get("viewer") or {}
+                            if viewer and not gql_body.get("errors"):
+                                v_login = str(viewer.get("login") or "").strip()
+                                if v_login and not github_login:
+                                    github_login = v_login
+                                    base_result["github_login"] = github_login
+                                coll = viewer.get("contributionsCollection") or {}
+                                public_cnt = int(coll.get("totalCommitContributions") or 0)
+                                private_cnt = int(coll.get("restrictedContributionsCount") or 0)
+                                gql_total = public_cnt + private_cnt
+                                raw_repos = coll.get("commitContributionsByRepository") or []
+                                repo_breakdown = [
+                                    {
+                                        "repo": str((r.get("repository") or {}).get("nameWithOwner") or ""),
+                                        "count": int((r.get("contributions") or {}).get("totalCount") or 0),
+                                    }
+                                    for r in raw_repos
+                                    if (r.get("repository") or {}).get("nameWithOwner")
+                                    and int((r.get("contributions") or {}).get("totalCount") or 0) > 0
+                                ]
+                                repo_breakdown.sort(key=lambda x: int(x["count"]), reverse=True)
+                    except Exception as exc:
+                        logger.warning(
+                            "github_graphql_contributions_fallback",
+                            owner=owner_username,
+                            error=str(exc),
+                        )
+
+                if not github_login:
+                    base_result["error"] = (
+                        "已绑定 GitHub，但尚未获取到账号名或默认仓库。"
+                        "请在「我的 → GitHub 代码关联」填写默认仓库（如 owner/repo）或重新授权。"
+                    )
+                    return base_result
+
+                # 拉取近期 commit 明细用于预览（并记录 total_count 防止被单页数量截断）
+                search_resp = await client.get(
+                    "https://api.github.com/search/commits",
+                    params={
+                        "q": f"author:{github_login} committer-date:>={since_iso_local}",
+                        "per_page": 100,
+                        "sort": "committer-date",
+                        "order": "desc",
+                    },
                 )
-                if ev_resp.status_code == 401:
+                if search_resp.status_code == 401:
                     base_result["error"] = "GitHub 授权已失效，请重新授权后再查询。"
                     return base_result
-                if ev_resp.is_success:
-                    for ev in ev_resp.json():
-                        if ev.get("type") != "PushEvent":
+                if search_resp.is_success:
+                    s_data = search_resp.json()
+                    search_total = int(s_data.get("total_count") or 0)
+                    for item in s_data.get("items") or []:
+                        full_sha = str(item.get("sha") or "")
+                        if full_sha and full_sha in seen_shas:
                             continue
-                        ev_dt = _parse_iso_dt(str(ev.get("created_at") or ""))
-                        if ev_dt is None or ev_dt < since_dt:
+                        commit_obj = item.get("commit") or {}
+                        c_date = str((commit_obj.get("committer") or {}).get("date") or "")
+                        c_dt = _parse_iso_dt(c_date)
+                        if c_dt is not None and c_dt < since_dt:
                             continue
-                        ev_repo = str((ev.get("repo") or {}).get("name") or "")
-                        payload = ev.get("payload") or {}
-                        for c in payload.get("commits") or []:
-                            sha = str(c.get("sha") or "")[:7]
-                            if sha and sha in seen_shas:
-                                continue
-                            if sha:
-                                seen_shas.add(sha)
-                            msg = str(c.get("message") or "").splitlines()[0].strip()
-                            commits.append(
-                                {
-                                    "sha": sha,
-                                    "message": msg or "（无提交说明）",
-                                    "repo": ev_repo,
-                                    "url": (
-                                        f"https://github.com/{ev_repo}/commit/{c.get('sha')}"
-                                        if ev_repo and c.get("sha")
-                                        else ""
-                                    ),
-                                    "date": str(ev.get("created_at") or ""),
-                                }
-                            )
+                        if full_sha:
+                            seen_shas.add(full_sha)
+                        msg = str(commit_obj.get("message") or "").splitlines()[0].strip()
+                        repo_name = str((item.get("repository") or {}).get("full_name") or "")
+                        commits.append(
+                            {
+                                "sha": full_sha[:7],
+                                "message": msg or "（无提交说明）",
+                                "repo": repo_name,
+                                "url": str(item.get("html_url") or ""),
+                                "date": c_date,
+                            }
+                        )
 
                 if not commits:
-                    search_resp = await client.get(
-                        "https://api.github.com/search/commits",
-                        params={
-                            "q": f"author:{github_login} committer-date:>={since_date_str}",
-                            "per_page": 30,
-                            "sort": "committer-date",
-                            "order": "desc",
-                        },
+                    ev_resp = await client.get(
+                        f"https://api.github.com/users/{github_login}/events",
+                        params={"per_page": 100},
                     )
-                    if search_resp.is_success:
-                        for item in search_resp.json().get("items") or []:
-                            sha = str(item.get("sha") or "")[:7]
-                            if sha and sha in seen_shas:
+                    if ev_resp.is_success:
+                        for ev in ev_resp.json():
+                            if ev.get("type") != "PushEvent":
                                 continue
-                            if sha:
-                                seen_shas.add(sha)
-                            commit_obj = item.get("commit") or {}
-                            msg = str(commit_obj.get("message") or "").splitlines()[0].strip()
-                            c_date = str((commit_obj.get("committer") or {}).get("date") or "")
-                            c_dt = _parse_iso_dt(c_date)
-                            if c_dt is not None and c_dt < since_dt:
+                            ev_dt = _parse_iso_dt(str(ev.get("created_at") or ""))
+                            if ev_dt is None or ev_dt < since_dt:
                                 continue
-                            repo_name = str((item.get("repository") or {}).get("full_name") or "")
-                            commits.append(
-                                {
-                                    "sha": sha,
-                                    "message": msg or "（无提交说明）",
-                                    "repo": repo_name,
-                                    "url": str(item.get("html_url") or ""),
-                                    "date": c_date,
-                                }
-                            )
-            else:
-                base_result["error"] = (
-                    "已绑定 GitHub，但尚未获取到账号名或默认仓库。"
-                    "请在「我的 → GitHub 代码关联」填写默认仓库（如 owner/repo）或重新授权。"
-                )
-                return base_result
+                            ev_repo = str((ev.get("repo") or {}).get("name") or "")
+                            payload = ev.get("payload") or {}
+                            for c in payload.get("commits") or []:
+                                full_sha = str(c.get("sha") or "")
+                                if full_sha and full_sha in seen_shas:
+                                    continue
+                                if full_sha:
+                                    seen_shas.add(full_sha)
+                                msg = str(c.get("message") or "").splitlines()[0].strip()
+                                commits.append(
+                                    {
+                                        "sha": full_sha[:7],
+                                        "message": msg or "（无提交说明）",
+                                        "repo": ev_repo,
+                                        "url": (
+                                            f"https://github.com/{ev_repo}/commit/{full_sha}"
+                                            if ev_repo and full_sha
+                                            else ""
+                                        ),
+                                        "date": str(ev.get("created_at") or ""),
+                                    }
+                                )
+
+                if gql_total is not None:
+                    exact_count = (
+                        max(gql_total, search_total, len(commits))
+                        if gql_total == 0 and search_total > 0
+                        else gql_total
+                    )
+                else:
+                    exact_count = max(search_total, len(commits))
     except httpx.TimeoutException:
         base_result["error"] = "连接 GitHub API 超时，请稍后再试。"
         return base_result
@@ -285,8 +390,9 @@ async def query_user_github_status_and_commits(
         base_result["error"] = "暂时无法连接到 GitHub，请检查服务器网络后重试。"
         return base_result
 
-    base_result["commit_count"] = len(commits)
+    base_result["commit_count"] = exact_count
     base_result["commits"] = commits
+    base_result["repo_breakdown"] = repo_breakdown
     return base_result
 
 

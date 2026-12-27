@@ -1478,6 +1478,7 @@ async def reply_node(state: AgentState) -> AgentState:
         else:
             count = int(ws.get("commit_count") or 0)
             commits = list(ws.get("commits") or [])
+            repo_breakdown = list(ws.get("repo_breakdown") or [])
             who = f"@{gh_login}" if gh_login else (repo or "当前账号")
             if count == 0:
                 reply = (
@@ -1486,12 +1487,21 @@ async def reply_node(state: AgentState) -> AgentState:
                 )
             else:
                 lines = [f"{since_label}你在 GitHub（{who}）共有 **{count}** 次 commit："]
-                for idx, c in enumerate(commits[:5], 1):
+                if repo_breakdown:
+                    summary_parts = [
+                        f"`{item['repo']}`（{item['count']} 次）"
+                        for item in repo_breakdown[:5]
+                        if item.get("repo") and item.get("count")
+                    ]
+                    if summary_parts:
+                        lines.append("- 仓库分布：" + "、".join(summary_parts))
+                shown = commits[:5]
+                for idx, c in enumerate(shown, 1):
                     sha = f"`{c['sha']}` " if c.get("sha") else ""
                     rname = f"（{c['repo']}）" if c.get("repo") else ""
                     lines.append(f"{idx}. {sha}{c.get('message', '')}{rname}")
-                if count > 5:
-                    lines.append(f"...其余 {count - 5} 条提交未全部展开。")
+                if count > len(shown):
+                    lines.append(f"...其余 {count - len(shown)} 次提交未全部展开。")
                 reply = "\n".join(lines)
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
