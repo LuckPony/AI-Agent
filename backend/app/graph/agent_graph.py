@@ -278,10 +278,11 @@ async def _build_weekly_plan_payload(
     owner_username: str | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any]] | None:
     _ = now_dt
+    owner = owner_username or _active_owner_var.get()
     try:
         return await mcp_client.get_weekly_plan(
             week_offset=week_offset,
-            owner_username=owner_username,
+            owner_username=owner,
         )
     except Exception as exc:
         logger.warning("weekly_plan_query_skipped", error=str(exc))
@@ -294,10 +295,11 @@ async def _search_knowledge_via_mcp(
     *,
     owner_username: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    owner = owner_username or _active_owner_var.get()
     return await mcp_client.search_reflections(
         query=query,
         top_k=top_k,
-        owner_username=owner_username,
+        owner_username=owner,
     )
 
 
@@ -676,11 +678,9 @@ async def query_node(state: AgentState) -> AgentState:
     tok = _active_owner_var.set(owner)
     try:
         rows = await _query_events_in_range(start_dt, end_dt)
+        raw_weekly = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
     finally:
         _active_owner_var.reset(tok)
-    raw_weekly = await _build_weekly_plan_payload(
-        now_dt, week_offset=week_offset, owner_username=owner
-    )
     mcp_calls = list(state.get("mcp_calls") or [])
     if isinstance(raw_weekly, tuple):
         weekly_plan, mcp_trace = raw_weekly
@@ -862,9 +862,11 @@ async def knowledge_recall_node(state: AgentState) -> AgentState:
     user_text = (state.get("user_text") or "").strip()
 
     owner = state.get("owner_username") or "admin"
-    items, mcp_trace = await _search_knowledge_via_mcp(
-        query=user_text, top_k=3, owner_username=owner
-    )
+    tok = _active_owner_var.set(owner)
+    try:
+        items, mcp_trace = await _search_knowledge_via_mcp(query=user_text, top_k=3)
+    finally:
+        _active_owner_var.reset(tok)
     mcp_calls = list(state.get("mcp_calls") or [])
     mcp_calls.append(mcp_trace)
 
