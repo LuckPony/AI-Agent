@@ -26,6 +26,9 @@ permissions:
 jobs:
   build-and-release:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     defaults:
       run:
         shell: pwsh
@@ -147,7 +150,7 @@ jobs:
           }
           meta_path = exe.parent / "latest.json"
           meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-          print(json.dumps(meta, ensure_ascii=False, indent=2))
+          print(json.dumps(meta, ensure_ascii=True, indent=2))
           '@
           uv run --no-project python -c $py
 
@@ -158,6 +161,7 @@ jobs:
           NEXT_TAG: ${{ steps.version.outputs.tag }}
           RELEASE_NOTES: ${{ steps.version.outputs.notes }}
         run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $body = @"
           AI 首席幕僚跨设备桌面守护端 **v$env:NEXT_VERSION**
 
@@ -165,9 +169,11 @@ jobs:
           - 自动构建产物：`chief-agent.exe`（Windows 单文件托盘版）
           - 校验元数据：`latest.json`（含版本号与 SHA-256）
           "@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, $body, [System.Text.UTF8Encoding]::new($false))
           gh release create "$env:NEXT_TAG" `
             "desktop-agent/dist/chief-agent.exe" `
             "desktop-agent/dist/latest.json" `
             --target "${{ github.sha }}" `
             --title "Chief Desktop Agent v$env:NEXT_VERSION" `
-            --notes "$body"
+            --notes-file "$notesFile"
