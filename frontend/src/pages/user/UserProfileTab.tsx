@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   Bell,
@@ -15,28 +15,26 @@ import {
   ExternalLink,
   Github,
   KeyRound,
-  Link2,
   Loader2,
   LogOut,
   Monitor,
   Pencil,
   SlidersHorizontal,
   Smartphone,
-  Terminal,
   Unlink,
   X,
 } from "lucide-react";
 import {
-  createDesktopPairingCode,
   deleteIntegration,
   startGithubOAuth,
   upsertIntegration,
 } from "../../api/chat";
+import { fetchMyDevices, type UserDeviceItem } from "../../api/devices";
 import { buildPublicApiUrl, buildWebcalUrl } from "../../api/config";
+import { MyDevicesModal } from "../../components/MyDevicesModal";
 import type {
   EventRecord,
   GithubOAuthStartResponse,
-  PairingCodeResponse,
   UserProfileSettings,
 } from "../../types";
 import { navigateTo } from "../navigation";
@@ -106,14 +104,27 @@ export function UserProfileTab({
   );
   const [notifHint, setNotifHint] = useState<string | null>(null);
 
-  const [pairing, setPairing] = useState<PairingCodeResponse | null>(null);
+    const [myDevices, setMyDevices] = useState<UserDeviceItem[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const refreshDevices = useCallback(async () => {
+    try {
+      const list = await fetchMyDevices();
+      setMyDevices(list);
+    } catch {
+      // ignore transient network errors on passive status badge
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDevices();
+  }, [refreshDevices]);
+
   const ghInt = profile?.integrations.find((i) => i.provider === "github");
-  const devInt = profile?.integrations.find((i) => i.provider === "device_probe");
   const feishuInt = profile?.integrations.find((i) => i.provider === "feishu");
   const ghLogin = String(ghInt?.config?.github_login ?? "").trim();
   const isAdmin = profile?.role === "admin";
+  const onlineDeviceCount = myDevices.filter((d) => d.is_online).length;
 
   const openPrefEditor = () => {
     setDisplayName(profile?.display_name || profile?.username || "");
@@ -191,14 +202,8 @@ export function UserProfileTab({
     }
   };
 
-  const handleOpenPair = async () => {
+  const handleOpenPair = () => {
     setShowPairModal(true);
-    try {
-      const codeRes = await createDesktopPairingCode();
-      setPairing(codeRes);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "生成配对链接失败");
-    }
   };
 
   const handleRequestNotifPermission = async () => {
@@ -253,7 +258,6 @@ export function UserProfileTab({
   const rolloverLabel = `${String(profile?.nightly_rollover_hour ?? 21).padStart(2, "0")}:${String(
     profile?.nightly_rollover_minute ?? 30
   ).padStart(2, "0")}`;
-  const fullPairUrl = pairing ? `${window.location.origin}${pairing.setup_path}` : "";
   const fullIcsUrl = profile ? buildPublicApiUrl(profile.ics_path) : "";
   const webcalUrl = profile ? buildWebcalUrl(profile.ics_path) : "";
 
@@ -369,16 +373,22 @@ export function UserProfileTab({
                   <Monitor className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <div className="text-sm font-medium text-[#111827]">对端电脑设备绑定</div>
+                  <div className="text-sm font-medium text-[#111827]">我的电脑与远程设备</div>
                   <div className="text-[11px] text-[#6B7280]">
-                    {devInt?.configured
-                      ? `${String(devInt.config?.device_name || "已绑定设备")} · 已配置`
-                      : "通过专网连接对端电脑，随时查显卡与训练日志"}
+                    {myDevices.length > 0
+                      ? `${onlineDeviceCount} 台在线 / 共 ${myDevices.length} 台 · 支持查状态、开向日葵与文件协助`
+                      : "运行桌面客户端 2 步绑定，随时查状态、开向日葵与操作文件"}
                   </div>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-[#2563EB]">
-                {devInt?.configured ? "管理设备" : "去绑定"}
+              <span
+                className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                  onlineDeviceCount > 0
+                    ? "bg-emerald-50 text-[#10B981]"
+                    : "bg-blue-50 text-[#2563EB]"
+                }`}
+              >
+                {onlineDeviceCount > 0 ? `${onlineDeviceCount} 台在线` : myDevices.length > 0 ? "管理设备" : "去绑定"}
                 <ChevronRight className="h-3 w-3" />
               </span>
             </button>
@@ -921,109 +931,12 @@ export function UserProfileTab({
         </div>
       )}
 
-      {/* 对端电脑绑定三步向导弹窗（云端服务器 + 跨网专网视角） */}
-      {showPairModal && (
-        <div
-          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
-          onClick={() => setShowPairModal(false)}
-        >
-          <div
-            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#111827]">绑定你的对端电脑</h3>
-              <button type="button" onClick={() => setShowPairModal(false)}>
-                <X className="h-4 w-4 text-[#6B7280]" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              {/* 第 1 步 */}
-              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
-                <div className="flex items-center gap-2 font-semibold text-[#111827]">
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
-                    1
-                  </span>
-                  <span>对端电脑接入专网（Tailscale）</span>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
-                  云端服务与对端电脑不在同一局域网，先在对端电脑安装并登录 Tailscale，记下分配的 `100.x.x.x` 专网 IP（安全加密，无需公网端口暴露）。
-                </p>
-              </div>
-
-              {/* 第 2 步 */}
-              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
-                <div className="flex items-center gap-2 font-semibold text-[#111827]">
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
-                    2
-                  </span>
-                  <span>在对端电脑启动只读监控服务</span>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
-                  在对端电脑终端运行下方命令，即可对外提供只读显卡与日志巡检（日志路径在对端电脑的 `.env` 中配置）：
-                </p>
-                <div className="mt-2 flex items-center justify-between rounded-xl bg-slate-900 px-3 py-2 font-mono text-[11px] text-emerald-300">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Terminal className="h-3.5 w-3.5" />
-                    make mcp-device
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => copyText("cmd_device", "make mcp-device")}
-                    className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white"
-                  >
-                    {copiedKey === "cmd_device" ? "已复制" : "复制"}
-                  </button>
-                </div>
-              </div>
-
-              {/* 第 3 步 */}
-              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
-                <div className="flex items-center gap-2 font-semibold text-[#111827]">
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
-                    3
-                  </span>
-                  <span>在电脑浏览器打开配对链接完成绑定</span>
-                </div>
-                <p className="mt-1.5 text-[11px] text-[#6B7280]">
-                  复制下方 15 分钟有效的一次性免密链接发到电脑打开，填入 `http://100.x.x.x:8004/mcp` 和访问口令，点「测试连接」即可：
-                </p>
-                <div className="mt-2 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[11px] text-[#111827]">
-                  <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
-                  <span className="truncate font-mono">{fullPairUrl || "生成中..."}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={!fullPairUrl}
-                onClick={() => copyText("pair", fullPairUrl)}
-                className="flex items-center justify-center gap-1 rounded-xl bg-[#2563EB] py-2.5 text-xs font-medium text-white disabled:opacity-50"
-              >
-                {copiedKey === "pair" ? (
-                  <Check className="h-3.5 w-3.5" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {copiedKey === "pair" ? "已复制链接" : "复制发到电脑"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPairModal(false);
-                  navigateTo("/setup/desktop");
-                }}
-                className="rounded-xl border border-[#E5E7EB] bg-white py-2.5 text-xs font-medium text-[#111827]"
-              >
-                直接打开绑定页
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 我的电脑与远程设备管理弹窗 */}
+      <MyDevicesModal
+        open={showPairModal}
+        onClose={() => setShowPairModal(false)}
+        onChanged={() => void refreshDevices()}
+      />
 
       {/* 历史记录与复盘简易抽屉 */}
       {showLedgerModal && (
