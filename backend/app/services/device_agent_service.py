@@ -151,7 +151,8 @@ def enforce_device_plan_policy(plan: dict[str, Any]) -> dict[str, Any]:
         }
 
     tool = str(plan.get("tool") or "").strip()
-    args = plan.get("args") if isinstance(plan.get("args"), dict) else {}
+    raw_args = plan.get("args")
+    args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
     valid_tools = {item.value for item in DeviceRpcToolEnum}
     if tool not in valid_tools:
         return {
@@ -238,7 +239,8 @@ async def execute_device_action_plan(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """经 WSS 反向长连接向当前用户的在线电脑下发结构化 RPC 指令。"""
     tool = str(plan.get("tool") or "")
-    args = plan.get("args") if isinstance(plan.get("args"), dict) else {}
+    raw_args = plan.get("args")
+    args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
     res = await device_relay.invoke_rpc(
         owner_username=owner_username,
         tool=tool,
@@ -265,7 +267,8 @@ def format_device_action_reply(res: dict[str, Any]) -> str:
     if not res.get("ok"):
         return f"电脑「{dev_name}」未能完成该操作：{res.get('error') or '未知原因'}"
 
-    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    raw_data = res.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
 
     if tool == DeviceRpcToolEnum.GET_SYSTEM_STATUS.value:
         procs = list(data.get("active_processes") or [])
