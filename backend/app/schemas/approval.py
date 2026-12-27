@@ -13,6 +13,7 @@ class ApprovalType(StrEnum):
     HIGH_AUTHORITY_GUARD = "high_authority_guard"
     DAG_CASCADE = "dag_cascade"
     CAPACITY_OVERLOAD = "capacity_overload"
+    DEVICE_ACTION = "device_action"
 
 
 class ApprovalDecisionEnum(StrEnum):
@@ -24,6 +25,7 @@ class ApprovalDecisionEnum(StrEnum):
     MARK_BLOCKED = "mark_blocked"
     CAPACITY_PLAN_A = "capacity_plan_a"
     CAPACITY_PLAN_B = "capacity_plan_b"
+    APPROVE_DEVICE_ACTION = "approve_device_action"
     REJECT = "reject"
 
 

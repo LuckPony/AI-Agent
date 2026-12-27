@@ -26,6 +26,8 @@ class AgentState(TypedDict, total=False):
     recalled_reflections: list[dict[str, Any]]
     recall_answer: str
     device_probe_payload: dict[str, Any] | None
+    device_action_plan: dict[str, Any] | None
+    device_action_result: dict[str, Any] | None
     workspace_query_payload: dict[str, Any] | None
     analytics_payload: dict[str, Any] | None
     weekly_report_payload: dict[str, Any] | None
@@ -41,7 +43,7 @@ class AgentState(TypedDict, total=False):
     max_retries: int
     parse_error: str | None
 
-    # Scope Guard 门禁 + 时间冲突 + DAG 阻塞 + 容量超载 A/B 审批
+    # Scope Guard 门禁 + 时间冲突 + DAG 阻塞 + 容量超载 A/B 审批 + 对端电脑操作审批
     needs_approval: bool
     approval_payload: dict[str, Any] | None
     approval_decision: dict[str, Any] | None
