@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
@@ -23,10 +24,12 @@ from app.schemas.device import (
     EventProbeBindingRequest,
 )
 from app.schemas.device_relay import (
+    DesktopAgentReleaseResponse,
     DeviceListResponse,
     DeviceRenameRequest,
     DeviceRpcRequest,
     DeviceRpcResponse,
+    DeviceUpdateResponse,
     PairApproveRequest,
     PairApproveResponse,
     PairInfoResponse,
@@ -37,6 +40,10 @@ from app.schemas.device_relay import (
     UserDeviceRead,
 )
 from app.schemas.event import EventRead
+from app.services.desktop_release_service import (
+    ensure_cached_release_exe,
+    get_latest_desktop_release,
+)
 from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
@@ -163,6 +170,7 @@ async def list_my_devices(
                 is_online=live is not None,
                 capabilities=live.capabilities if live else list(row.capabilities_json or []),
                 allowed_dirs=live.allowed_dirs if live else list(row.allowed_dirs_json or []),
+                agent_version=live.agent_version if live else None,
                 last_seen_at=live.last_heartbeat_at if live else row.last_seen_at,
                 created_at=row.created_at,
             )
@@ -195,6 +203,7 @@ async def rename_my_device(
         is_online=live is not None,
         capabilities=live.capabilities if live else list(updated.capabilities_json or []),
         allowed_dirs=live.allowed_dirs if live else list(updated.allowed_dirs_json or []),
+        agent_version=live.agent_version if live else None,
         last_seen_at=live.last_heartbeat_at if live else updated.last_seen_at,
         created_at=updated.created_at,
     )
@@ -251,6 +260,105 @@ async def call_my_device_rpc(
     )
 
 
+# ===================== 2.5 桌面端安装包直链下载与一键自动更新 =====================
+
+
+@router.get("/devices/agent/latest", response_model=DesktopAgentReleaseResponse)
+async def get_latest_desktop_agent_release(
+    refresh: bool = Query(default=False),
+    _current_user: str = Depends(get_current_user),
+) -> DesktopAgentReleaseResponse:
+    """获取最新桌面端 .exe 版本号与校验信息，供 PWA 自动检测更新与展示下载入口。"""
+    info = await get_latest_desktop_release(force_refresh=refresh)
+    return DesktopAgentReleaseResponse(
+        available=info.available,
+        version=info.version,
+        tag=info.tag,
+        filename=info.filename,
+        size_bytes=info.size_bytes,
+        sha256=info.sha256,
+        published_at=info.published_at,
+        notes=info.notes,
+        source=info.source,
+        download_path="/api/devices/agent/download",
+    )
+
+
+@router.get("/devices/agent/download")
+async def download_desktop_agent_exe() -> FileResponse:
+    """同源直链流式下载最新 chief-agent.exe（不跳转 GitHub，支持 PWA 静默下载与桌面端自更新）。"""
+    info = await get_latest_desktop_release()
+    if not info.available:
+        raise HTTPException(
+            status_code=404,
+            detail="暂未检测到已发布的桌面端安装包，请先推送到 master 触发 GitHub Action 打包。",
+        )
+    try:
+        exe_path = await ensure_cached_release_exe(info)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"获取安装包失败：{exc}") from exc
+
+    return FileResponse(
+        path=exe_path,
+        media_type="application/octet-stream",
+        filename=info.filename or "chief-agent.exe",
+        headers={
+            "Content-Disposition": f'attachment; filename="{info.filename or "chief-agent.exe"}"',
+            "X-Agent-Version": info.version,
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
+@router.post("/devices/{device_id}/update", response_model=DeviceUpdateResponse)
+async def trigger_device_self_update(
+    device_id: UUID,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> DeviceUpdateResponse:
+    """向当前用户的在线电脑推送最新版本，由桌面端静默下载、校验并自动替换重启。"""
+    repo = DeviceRepository(session)
+    dev = await repo.get_device(device_id, owner_username=current_user)
+    if dev is None:
+        raise HTTPException(status_code=404, detail="未找到该设备或无访问权限。")
+
+    info = await get_latest_desktop_release(force_refresh=True)
+    if not info.available:
+        raise HTTPException(status_code=404, detail="暂未找到可更新的新版本安装包。")
+
+    try:
+        # 提前预热服务端缓存，缩短桌面端拉取耗时（避免 RPC 超时）
+        await ensure_cached_release_exe(info)
+        res = await device_relay.invoke_rpc(
+            owner_username=current_user,
+            device_id=str(device_id),
+            tool="self_update",
+            args={
+                "version": info.version,
+                "tag": info.tag,
+                "sha256": info.sha256,
+            },
+            timeout_seconds=60.0,
+        )
+    except DeviceOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"推送更新失败：{exc}") from exc
+
+    data = res.get("data") or {}
+    return DeviceUpdateResponse(
+        device_id=dev.id,
+        device_name=dev.device_name,
+        target_version=info.version,
+        ok=bool(res.get("ok")),
+        restarting=bool(data.get("restarting")),
+        message=str(data.get("message") or ("已下发更新指令" if res.get("ok") else "")),
+        error=str(res["error"]) if res.get("error") else None,
+    )
+
+
 # ===================== 3. 电脑端出站反向 WebSocket 长连接入口 =====================
 
 
@@ -281,6 +389,7 @@ async def device_agent_websocket(websocket: WebSocket) -> None:
         ]
         hostname = str(auth_frame.get("hostname") or "")
         os_info = str(auth_frame.get("os_info") or "")
+        agent_version = str(auth_frame.get("agent_version") or "").strip() or None
 
         async with AsyncSessionLocal() as session:
             repo = DeviceRepository(session)
@@ -306,6 +415,7 @@ async def device_agent_websocket(websocket: WebSocket) -> None:
             websocket=websocket,
             capabilities=capabilities,
             allowed_dirs=allowed_dirs,
+            agent_version=agent_version,
         )
         await websocket.send_json(
             {

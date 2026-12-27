@@ -19,6 +19,7 @@ class DeviceRpcToolEnum(StrEnum):
     WRITE_FILE = "write_file"
     MOVE_FILE = "move_file"
     TRASH_FILE = "trash_file"
+    SELF_UPDATE = "self_update"
 
 
 class PairInitRequest(BaseModel):
@@ -76,6 +77,7 @@ class UserDeviceRead(BaseModel):
     is_online: bool = False
     capabilities: list[str] = Field(default_factory=list)
     allowed_dirs: list[str] = Field(default_factory=list)
+    agent_version: str | None = None
     last_seen_at: datetime | None = None
     created_at: datetime
 
@@ -102,3 +104,26 @@ class DeviceRpcResponse(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
     duration_ms: float = 0.0
+
+
+class DesktopAgentReleaseResponse(BaseModel):
+    available: bool
+    version: str = ""
+    tag: str = ""
+    filename: str = "chief-agent.exe"
+    size_bytes: int = 0
+    sha256: str = ""
+    published_at: str | None = None
+    notes: str = ""
+    source: str = "none"
+    download_path: str = "/api/devices/agent/download"
+
+
+class DeviceUpdateResponse(BaseModel):
+    device_id: UUID
+    device_name: str
+    target_version: str
+    ok: bool
+    restarting: bool = False
+    message: str = ""
+    error: str | None = None

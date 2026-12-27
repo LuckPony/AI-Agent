@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     device_default_log_alias: str = ""
     sunlogin_exe_path: str = ""
 
+    # 桌面端自动发版与一键直链下载配置（对接 GitHub Actions Release）
+    desktop_release_repo: str = "LuckPony/AI-Agent"
+    desktop_release_github_token: str = ""
+    desktop_release_cache_ttl_seconds: int = 180
+
     # V4 个人带宽容量（Capacity）阈值配置
     daily_capacity_minutes: int = 480
     capacity_overload_warn_ratio: float = 0.85
