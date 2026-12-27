@@ -42,6 +42,24 @@ import { UserWeeklyTab } from "./user/UserWeeklyTab";
 
 type UserTabKey = "chat" | "weekly" | "analytics" | "profile";
 
+async function dispatchBrowserNotification(title: string, body: string): Promise<void> {
+  if (typeof window === "undefined" || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) {
+      await reg.showNotification(title, {
+        body: body.slice(0, 140),
+        tag: "chief-of-staff-push",
+      });
+      return;
+    }
+    new Notification(title, { body: body.slice(0, 140) });
+  } catch {
+    // ignore browser notification failures
+  }
+}
+
 export function UserAppShell() {
   const queryClient = useQueryClient();
 
@@ -138,7 +156,7 @@ export function UserAppShell() {
       } else if (githubParam === "cancelled") {
         setOauthNotice("你已取消 GitHub 授权。");
       } else {
-        setOauthNotice("GitHub 授权未完成，请稍后重试或检查 OAuth 配置。");
+        setOauthNotice("GitHub 授权未完成，请稍后重试。");
       }
       window.history.replaceState({}, "", "/");
     }
@@ -264,6 +282,7 @@ export function UserAppShell() {
           content: `今日尚有未完成事项：\n${notif.body}`,
           rolloverCard: notif.payload as unknown as RolloverPayload,
         });
+        void dispatchBrowserNotification(notif.title || "晚间待办结转提醒", notif.body);
       } else if (notif.event_type === "briefing" && notif.payload) {
         addMessage({
           id: crypto.randomUUID(),
@@ -271,6 +290,7 @@ export function UserAppShell() {
           content: notif.title,
           briefingCard: notif.payload as unknown as BriefingCardPayload,
         });
+        void dispatchBrowserNotification(notif.title, notif.body);
       } else if (notif.event_type === "voice_transcribed" && notif.payload) {
         const jobId = String(notif.payload.job_id ?? "");
         const status = String(notif.payload.status ?? "");
@@ -285,6 +305,7 @@ export function UserAppShell() {
           content: `${notif.title}\n${notif.body}`,
           deviceProbe: attachedProbe ?? null,
         });
+        void dispatchBrowserNotification(notif.title, notif.body);
       }
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });

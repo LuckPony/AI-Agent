@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  Bell,
+  BellRing,
   BookOpen,
   Calendar,
   Check,
@@ -8,8 +10,10 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   Github,
+  KeyRound,
   Link2,
   Loader2,
   LogOut,
@@ -25,6 +29,7 @@ import {
   startGithubOAuth,
   upsertIntegration,
 } from "../../api/chat";
+import { buildPublicApiUrl, buildWebcalUrl } from "../../api/config";
 import type {
   EventRecord,
   GithubOAuthStartResponse,
@@ -32,6 +37,18 @@ import type {
   UserProfileSettings,
 } from "../../types";
 import { navigateTo } from "../navigation";
+
+const GITHUB_PAT_CREATE_URL =
+  "https://github.com/settings/tokens/new?scopes=repo,read:user&description=AI-Chief-of-Staff";
+
+type NotifPermState = NotificationPermission | "unsupported";
+
+function getInitialNotifPermission(): NotifPermState {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return "unsupported";
+  }
+  return Notification.permission;
+}
 
 interface UserProfileTabProps {
   profile: UserProfileSettings | null;
@@ -63,6 +80,7 @@ export function UserProfileTab({
 }: UserProfileTabProps) {
   const [showPrefModal, setShowPrefModal] = useState(false);
   const [showGithubModal, setShowGithubModal] = useState(false);
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
   const [showPairModal, setShowPairModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
 
@@ -76,13 +94,21 @@ export function UserProfileTab({
   const [ghOAuthLoading, setGhOAuthLoading] = useState(false);
   const [ghOAuthInfo, setGhOAuthInfo] = useState<GithubOAuthStartResponse | null>(null);
   const [showManualGhToken, setShowManualGhToken] = useState(false);
+  const [showAdminOAuthGuide, setShowAdminOAuthGuide] = useState(false);
+
+  const [notifPermission, setNotifPermission] = useState<NotifPermState>(
+    getInitialNotifPermission
+  );
+  const [notifHint, setNotifHint] = useState<string | null>(null);
 
   const [pairing, setPairing] = useState<PairingCodeResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const ghInt = profile?.integrations.find((i) => i.provider === "github");
   const devInt = profile?.integrations.find((i) => i.provider === "device_probe");
+  const feishuInt = profile?.integrations.find((i) => i.provider === "feishu");
   const ghLogin = String(ghInt?.config?.github_login ?? "").trim();
+  const isAdmin = profile?.role === "admin";
 
   const openPrefEditor = () => {
     setDisplayName(profile?.display_name || profile?.username || "");
@@ -97,6 +123,7 @@ export function UserProfileTab({
     setGhRepo(String(ghInt?.config?.repo ?? ""));
     setGhToken("");
     setShowManualGhToken(false);
+    setShowAdminOAuthGuide(false);
     setShowGithubModal(true);
     setGhOAuthLoading(true);
     try {
@@ -154,6 +181,49 @@ export function UserProfileTab({
     }
   };
 
+  const handleRequestNotifPermission = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotifPermission("unsupported");
+      setNotifHint("当前浏览器暂不支持网页通知，iPhone 请先通过「分享 → 添加到主屏幕」打开。");
+      return;
+    }
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPermission(res);
+      if (res === "granted") {
+        setNotifHint("已成功开启系统通知！以后日程提醒会自动弹窗提示。");
+      } else if (res === "denied") {
+        setNotifHint("通知权限已被拒绝，如需开启请前往手机或浏览器站点设置中允许通知。");
+      }
+    } catch {
+      setNotifHint("未能弹出通知授权框，请确认当前是通过 HTTPS 域名访问。");
+    }
+  };
+
+  const handleSendTestNotif = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission !== "granted") {
+      await handleRequestNotifPermission();
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg) {
+        await reg.showNotification("AI 首席幕僚 · 测试提醒", {
+          body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
+          tag: "chief-of-staff-test",
+        });
+      } else {
+        new Notification("AI 首席幕僚 · 测试提醒", {
+          body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
+        });
+      }
+      setNotifHint("已发送一条测试通知，请留意设备顶部提示。");
+    } catch {
+      setNotifHint("测试通知发送失败，请检查系统是否开启了勿扰模式。");
+    }
+  };
+
   const copyText = async (key: string, text: string) => {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
@@ -164,7 +234,8 @@ export function UserProfileTab({
     profile?.nightly_rollover_minute ?? 30
   ).padStart(2, "0")}`;
   const fullPairUrl = pairing ? `${window.location.origin}${pairing.setup_path}` : "";
-  const fullIcsUrl = profile ? `${window.location.origin}${profile.ics_path}` : "";
+  const fullIcsUrl = profile ? buildPublicApiUrl(profile.ics_path) : "";
+  const webcalUrl = profile ? buildWebcalUrl(profile.ics_path) : "";
 
   return (
     <div className="flex h-full flex-col bg-[#F7F8FA]">
@@ -227,7 +298,7 @@ export function UserProfileTab({
                       ? ghLogin
                         ? `已授权 @${ghLogin}${ghInt.config?.repo ? ` · ${String(ghInt.config.repo)}` : ""}`
                         : `已绑定 ${String(ghInt.config?.repo || "默认仓库")}`
-                      : "点击跳转 GitHub 授权，自动同步提交与周报"}
+                      : "关联后自动汇总本周代码提交与周报"}
                   </div>
                 </div>
               </div>
@@ -238,7 +309,7 @@ export function UserProfileTab({
                     : "bg-slate-100 text-[#6B7280]"
                 }`}
               >
-                {ghInt?.configured ? "已连接" : "去授权"}
+                {ghInt?.configured ? "已连接" : "去绑定"}
                 <ChevronRight className="h-3 w-3" />
               </span>
             </button>
@@ -253,11 +324,11 @@ export function UserProfileTab({
                   <Monitor className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <div className="text-sm font-medium text-[#111827]">实验电脑设备绑定</div>
+                  <div className="text-sm font-medium text-[#111827]">对端电脑设备绑定</div>
                   <div className="text-[11px] text-[#6B7280]">
                     {devInt?.configured
                       ? `${String(devInt.config?.device_name || "已绑定设备")} · 已配置`
-                      : "三步完成绑定，随时查显卡与训练日志"}
+                      : "通过专网连接对端电脑，随时查显卡与训练日志"}
                   </div>
                 </div>
               </div>
@@ -269,7 +340,11 @@ export function UserProfileTab({
 
             <button
               type="button"
-              onClick={() => fullIcsUrl && copyText("ics", fullIcsUrl)}
+              onClick={() => {
+                setNotifPermission(getInitialNotifPermission());
+                setNotifHint(null);
+                setShowCalendarModal(true);
+              }}
               className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-slate-50"
             >
               <div className="flex items-center gap-3">
@@ -277,22 +352,15 @@ export function UserProfileTab({
                   <Calendar className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <div className="text-sm font-medium text-[#111827]">手机系统日历订阅</div>
-                  <div className="text-[11px] text-[#6B7280]">提前 10 分钟原生提醒</div>
+                  <div className="text-sm font-medium text-[#111827]">手机系统日历与通知提醒</div>
+                  <div className="text-[11px] text-[#6B7280]">
+                    系统日历提前 10 分钟响铃 + 锁屏推送设置
+                  </div>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-1 text-xs text-[#6B7280]">
-                {copiedKey === "ics" ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-[#10B981]" />
-                    已复制
-                  </>
-                ) : (
-                  <>
-                    复制链接
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </>
-                )}
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-[#6B7280]">
+                设置
+                <ChevronRight className="h-3 w-3" />
               </span>
             </button>
           </div>
@@ -347,7 +415,7 @@ export function UserProfileTab({
                 </div>
                 <div>
                   <div className="text-sm font-medium text-[#111827]">快捷远程协助</div>
-                  <div className="text-[11px] text-[#6B7280]">一键打开实验电脑向日葵</div>
+                  <div className="text-[11px] text-[#6B7280]">一键打开对端电脑向日葵</div>
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#6B7280]" />
@@ -357,22 +425,24 @@ export function UserProfileTab({
 
         {/* 底部管理与退出 */}
         <section className="space-y-2.5">
-          <button
-            type="button"
-            onClick={() => navigateTo("/admin")}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3.5 text-left shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:bg-slate-50"
-          >
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-[#111827]">
-                <SlidersHorizontal className="h-4.5 w-4.5" />
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => navigateTo("/admin")}
+              className="flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3.5 text-left shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:bg-slate-50"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-[#111827]">
+                  <SlidersHorizontal className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-[#111827]">开发者管理与调试后台</div>
+                  <div className="text-[11px] text-[#6B7280]">查看完整追踪日志与系统调试面板</div>
+                </div>
               </div>
-              <div>
-                <div className="text-sm font-medium text-[#111827]">开发者管理与调试后台</div>
-                <div className="text-[11px] text-[#6B7280]">查看完整追踪日志与系统调试面板</div>
-              </div>
-            </div>
-            <ChevronRight className="h-4 w-4 text-[#6B7280]" />
-          </button>
+              <ChevronRight className="h-4 w-4 text-[#6B7280]" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -444,7 +514,149 @@ export function UserProfileTab({
         </div>
       )}
 
-      {/* GitHub 授权弹窗（支持一键跳转官方授权 + 手动 Token 备用） */}
+      {/* 手机系统日历订阅与通知提醒弹窗 */}
+      {showCalendarModal && (
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
+          onClick={() => setShowCalendarModal(false)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#111827]">手机日历与通知提醒</h3>
+              <button type="button" onClick={() => setShowCalendarModal(false)}>
+                <X className="h-4 w-4 text-[#6B7280]" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 text-xs">
+              {/* 通道 1：系统日历订阅（提前 10 分钟原生闹钟提醒） */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3.5">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <Calendar className="h-4 w-4 text-[#2563EB]" />
+                  <span>1. 订阅到手机系统日历（推荐）</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  订阅后，每次对话新增或修改的日程都会自动同步到手机原生「日历」App，并提前 10 分钟原生响铃，即使关闭网页也会准时提醒。
+                </p>
+
+                <a
+                  href={webcalUrl}
+                  className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] py-2.5 text-xs font-semibold text-white transition hover:bg-blue-700"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>iPhone / Mac 一键订阅日历</span>
+                </a>
+
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!fullIcsUrl}
+                    onClick={() => fullIcsUrl && copyText("ics_modal", fullIcsUrl)}
+                    className="flex items-center justify-center gap-1 rounded-xl border border-[#E5E7EB] bg-white py-2 text-[11px] font-medium text-[#111827]"
+                  >
+                    {copiedKey === "ics_modal" ? (
+                      <Check className="h-3.5 w-3.5 text-[#10B981]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-[#6B7280]" />
+                    )}
+                    {copiedKey === "ics_modal" ? "已复制地址" : "复制订阅地址"}
+                  </button>
+                  <a
+                    href={fullIcsUrl}
+                    download="chief-of-staff.ics"
+                    className="flex items-center justify-center gap-1 rounded-xl border border-[#E5E7EB] bg-white py-2 text-[11px] font-medium text-[#111827]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#6B7280]" />
+                    下载 .ics 导入
+                  </a>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-[#9CA3AF]">
+                  安卓手机：点击「复制订阅地址」，打开系统日历或 Google 日历 →「添加订阅日历」粘贴即可。
+                </p>
+              </div>
+
+              {/* 通道 2：PWA 系统通知 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                    <BellRing className="h-4 w-4 text-[#10B981]" />
+                    <span>2. 浏览器 / PWA 系统通知</span>
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      notifPermission === "granted"
+                        ? "bg-emerald-50 text-[#10B981]"
+                        : notifPermission === "denied"
+                        ? "bg-rose-50 text-[#F43F5E]"
+                        : "bg-slate-200/80 text-[#6B7280]"
+                    }`}
+                  >
+                    {notifPermission === "granted"
+                      ? "已开启"
+                      : notifPermission === "denied"
+                      ? "已关闭"
+                      : notifPermission === "unsupported"
+                      ? "需添加到主屏幕"
+                      : "未开启"}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  开启后，会前提醒与晚间未完成提示会直接以系统横幅弹出。iPhone 用户需先通过 Safari「分享 → 添加到主屏幕」后打开再开启。
+                </p>
+
+                <div className="mt-2.5 flex gap-2">
+                  {notifPermission === "granted" ? (
+                    <button
+                      type="button"
+                      onClick={handleSendTestNotif}
+                      className="flex-1 rounded-xl border border-emerald-200 bg-emerald-50 py-2 text-[11px] font-semibold text-emerald-700"
+                    >
+                      发一条测试通知
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRequestNotifPermission}
+                      className="flex-1 rounded-xl bg-[#111827] py-2 text-[11px] font-semibold text-white"
+                    >
+                      开启系统通知权限
+                    </button>
+                  )}
+                </div>
+                {notifHint && <p className="mt-2 text-[11px] text-[#2563EB]">{notifHint}</p>}
+              </div>
+
+              {/* 通道 3：飞书强提醒兜底 */}
+              <div className="flex items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-3">
+                <div className="flex items-center gap-2.5">
+                  <Bell className="h-4 w-4 text-amber-500" />
+                  <div>
+                    <div className="font-semibold text-[#111827]">3. 飞书机器人强提醒兜底</div>
+                    <div className="text-[10px] text-[#6B7280]">
+                      {feishuInt?.configured ? "已配置飞书推送通道" : "防手机杀后台漏提醒，推荐绑定"}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCalendarModal(false);
+                    navigateTo("/setup/desktop");
+                  }}
+                  className="rounded-full bg-blue-50 px-3 py-1 text-[11px] font-medium text-[#2563EB]"
+                >
+                  {feishuInt?.configured ? "修改" : "去配置"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GitHub 关联弹窗（面向普通用户的零困惑引导） */}
       {showGithubModal && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
@@ -464,14 +676,14 @@ export function UserProfileTab({
             {ghOAuthLoading ? (
               <div className="flex items-center justify-center py-6 text-xs text-[#6B7280]">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#2563EB]" />
-                正在准备 GitHub 授权信息...
+                正在加载授权方式...
               </div>
             ) : ghOAuthInfo?.oauth_configured && ghOAuthInfo.authorize_url ? (
               <div className="mb-4 rounded-2xl border border-slate-200 bg-[#F7F8FA] p-3.5">
                 <p className="text-xs leading-relaxed text-[#374151]">
                   {ghLogin
-                    ? `当前已授权账号 @${ghLogin}，如需切换账号可重新授权。`
-                    : "点击下方按钮将跳转至 GitHub 官方页面完成一键授权，授权后自动返回。"}
+                    ? `当前已授权账号 @${ghLogin}，如需切换账号可重新前往授权。`
+                    : "点击下方按钮将前往 GitHub 官方页面完成授权，授权成功后会自动返回本页面。"}
                 </p>
                 <a
                   href={ghOAuthInfo.authorize_url}
@@ -483,25 +695,26 @@ export function UserProfileTab({
                 </a>
               </div>
             ) : (
-              <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] leading-relaxed text-amber-900">
-                <div className="font-semibold">尚未开启 GitHub 一键跳转授权</div>
-                <p className="mt-1">
-                  在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，把回调地址填为下方链接，再把 Client ID 和 Secret 写入后端 `.env` 即可启用跳转授权：
+              <div className="mb-4 rounded-2xl border border-blue-100 bg-blue-50/70 p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-[#111827]">
+                  <KeyRound className="h-4 w-4 text-[#2563EB]" />
+                  <span>两步快速关联你的 GitHub</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#374151]">
+                  1. 点击下方按钮前往 GitHub（权限已为你自动勾好），拉到页面底部点绿色「Generate token」并复制；
+                  <br />
+                  2. 把复制的令牌粘贴到下方输入框即可完成绑定。
                 </p>
-                {ghOAuthInfo?.callback_url && (
-                  <button
-                    type="button"
-                    onClick={() => copyText("gh_cb", ghOAuthInfo.callback_url)}
-                    className="mt-2 flex w-full items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700"
-                  >
-                    <span className="truncate">{ghOAuthInfo.callback_url}</span>
-                    {copiedKey === "gh_cb" ? (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
-                    )}
-                  </button>
-                )}
+                <a
+                  href={GITHUB_PAT_CREATE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#111827] py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                >
+                  <Github className="h-3.5 w-3.5" />
+                  <span>去 GitHub 生成只读令牌</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
               </div>
             )}
 
@@ -516,34 +729,80 @@ export function UserProfileTab({
                 />
               </div>
 
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowManualGhToken((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB]"
-                >
-                  <span>备用方式：手动填写个人访问令牌</span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${
-                      showManualGhToken ? "rotate-180" : ""
-                    }`}
-                  />
-                </button>
-                {showManualGhToken && (
-                  <div className="mt-2">
+              {ghOAuthInfo?.oauth_configured ? (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualGhToken((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB]"
+                  >
+                    <span>备用方式：手动粘贴个人访问令牌</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${
+                        showManualGhToken ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                  {showManualGhToken && (
                     <input
                       type="password"
                       value={ghToken}
                       onChange={(e) => setGhToken(e.target.value)}
                       placeholder={ghInt?.has_secret ? "留空保持当前授权不变" : "粘贴 ghp_..."}
-                      className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
+                      className="mt-2 w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                     />
-                    <p className="mt-1 text-[10px] text-[#9CA3AF]">
-                      令牌将加密安全保存，不会明文回显。
-                    </p>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-[#6B7280]">
+                    个人访问令牌 {ghInt?.secret_mask ? `（已保存：${ghInt.secret_mask}）` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={ghToken}
+                    onChange={(e) => setGhToken(e.target.value)}
+                    placeholder={ghInt?.has_secret ? "留空保持当前令牌不变" : "粘贴刚生成的 ghp_..."}
+                    className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              )}
+
+              {isAdmin && !ghOAuthInfo?.oauth_configured && ghOAuthInfo?.callback_url && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminOAuthGuide((v) => !v)}
+                    className="flex w-full items-center justify-between font-semibold"
+                  >
+                    <span>管理员提示：开启全站一键 OAuth 登录</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${
+                        showAdminOAuthGuide ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                  {showAdminOAuthGuide && (
+                    <div className="mt-2 space-y-1.5 text-[10px] leading-relaxed">
+                      <p>
+                        在 GitHub OAuth Apps 中将回调地址设为下方链接，并把 Client ID / Secret 写入后端服务器 `.env` 后重启后端即可：
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => copyText("gh_cb", ghOAuthInfo.callback_url)}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 font-mono text-[10px] text-slate-700"
+                      >
+                        <span className="truncate">{ghOAuthInfo.callback_url}</span>
+                        {copiedKey === "gh_cb" ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <button
@@ -552,13 +811,13 @@ export function UserProfileTab({
               onClick={handleSaveGithub}
               className="mt-4 w-full rounded-xl bg-[#2563EB] py-2.5 text-sm font-medium text-white disabled:opacity-50"
             >
-              {saving ? "保存中..." : "保存仓库与配置"}
+              {saving ? "保存中..." : "保存绑定"}
             </button>
           </div>
         </div>
       )}
 
-      {/* 实验电脑绑定三步向导弹窗 */}
+      {/* 对端电脑绑定三步向导弹窗（云端服务器 + 跨网专网视角） */}
       {showPairModal && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
@@ -569,7 +828,7 @@ export function UserProfileTab({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#111827]">如何绑定实验电脑</h3>
+              <h3 className="text-base font-bold text-[#111827]">绑定你的对端电脑</h3>
               <button type="button" onClick={() => setShowPairModal(false)}>
                 <X className="h-4 w-4 text-[#6B7280]" />
               </button>
@@ -582,10 +841,23 @@ export function UserProfileTab({
                   <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
                     1
                   </span>
-                  <span>在实验电脑启动设备服务</span>
+                  <span>对端电脑接入专网（Tailscale）</span>
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
-                  在要监控的电脑终端里运行下方命令（日志路径在电脑的 `backend/.env` 中配置）：
+                  云端服务与对端电脑不在同一局域网，先在对端电脑安装并登录 Tailscale，记下分配的 `100.x.x.x` 专网 IP（安全加密，无需公网端口暴露）。
+                </p>
+              </div>
+
+              {/* 第 2 步 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
+                    2
+                  </span>
+                  <span>在对端电脑启动只读监控服务</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  在对端电脑终端运行下方命令，即可对外提供只读显卡与日志巡检（日志路径在对端电脑的 `.env` 中配置）：
                 </p>
                 <div className="mt-2 flex items-center justify-between rounded-xl bg-slate-900 px-3 py-2 font-mono text-[11px] text-emerald-300">
                   <span className="inline-flex items-center gap-1.5">
@@ -602,31 +874,16 @@ export function UserProfileTab({
                 </div>
               </div>
 
-              {/* 第 2 步 */}
-              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
-                <div className="flex items-center gap-2 font-semibold text-[#111827]">
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
-                    2
-                  </span>
-                  <span>确认电脑的访问地址</span>
-                </div>
-                <ul className="mt-1.5 space-y-1 text-[11px] text-[#6B7280]">
-                  <li>• 同一台电脑：`http://127.0.0.1:8004/mcp`</li>
-                  <li>• 同一 Wi-Fi / 局域网：`http://电脑局域网IP:8004/mcp`</li>
-                  <li>• 跨网络远程（推荐 Tailscale）：`http://100.x.x.x:8004/mcp`</li>
-                </ul>
-              </div>
-
               {/* 第 3 步 */}
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
                 <div className="flex items-center gap-2 font-semibold text-[#111827]">
                   <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-[11px] text-white">
                     3
                   </span>
-                  <span>在电脑浏览器打开配对链接填入并测试</span>
+                  <span>在电脑浏览器打开配对链接完成绑定</span>
                 </div>
                 <p className="mt-1.5 text-[11px] text-[#6B7280]">
-                  下方是一次性免密配对链接（15 分钟有效），发到电脑打开填写更方便：
+                  复制下方 15 分钟有效的一次性免密链接发到电脑打开，填入 `http://100.x.x.x:8004/mcp` 和访问口令，点「测试连接」即可：
                 </p>
                 <div className="mt-2 flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[11px] text-[#111827]">
                   <Link2 className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
@@ -657,7 +914,7 @@ export function UserProfileTab({
                 }}
                 className="rounded-xl border border-[#E5E7EB] bg-white py-2.5 text-xs font-medium text-[#111827]"
               >
-                本机直接去绑定
+                直接打开绑定页
               </button>
             </div>
           </div>

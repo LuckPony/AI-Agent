@@ -25,6 +25,9 @@ import { useAppStore } from "../store/useAppStore";
 import type { GithubOAuthStartResponse, UserProfileSettings } from "../types";
 import { navigateTo } from "./navigation";
 
+const GITHUB_PAT_CREATE_URL =
+  "https://github.com/settings/tokens/new?scopes=repo,read:user&description=AI-Chief-of-Staff";
+
 export function DesktopSetupPage() {
   const token = useAppStore((s) => s.token);
   const setAuth = useAppStore((s) => s.setAuth);
@@ -138,12 +141,12 @@ export function DesktopSetupPage() {
   };
 
   const handleTestProbe = async () => {
-    setProbeResult("正在连接实验电脑...");
+    setProbeResult("正在通过专网连接实验电脑...");
     try {
       const res = await fetchDeviceProbe(deviceAlias || undefined);
       setProbeResult(`连接成功：${res.gpu_summary}`);
     } catch (err) {
-      setProbeResult(`连接失败：${err instanceof Error ? err.message : "请检查服务是否已启动"}`);
+      setProbeResult(`连接失败：${err instanceof Error ? err.message : "请检查 Tailscale 与服务状态"}`);
     }
   };
 
@@ -171,7 +174,7 @@ export function DesktopSetupPage() {
             <div>
               <h1 className="text-base font-bold text-[#111827]">电脑端设备与账号绑定中心</h1>
               <p className="text-xs text-[#6B7280]">
-                当前账号：{profile?.display_name || profile?.username} · 所有授权凭据仅属于你的账号并加密保存
+                当前账号：{profile?.display_name || profile?.username} · 所有授权信息仅属于当前账号并加密保存
               </p>
             </div>
           </div>
@@ -182,15 +185,17 @@ export function DesktopSetupPage() {
               className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-medium text-[#111827] hover:bg-slate-50"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              返回用户端
+              返回主页
             </button>
-            <button
-              type="button"
-              onClick={() => navigateTo("/admin")}
-              className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              管理调试后台
-            </button>
+            {profile?.role === "admin" && (
+              <button
+                type="button"
+                onClick={() => navigateTo("/admin")}
+                className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                管理调试后台
+              </button>
+            )}
           </div>
         </header>
 
@@ -226,9 +231,16 @@ export function DesktopSetupPage() {
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             ) : (
-              <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
-                如需跳转 GitHub 官方授权，可在 `backend/.env` 配置 OAuth App Client ID/Secret；也可直接在下方手动填写访问令牌。
-              </p>
+              <a
+                href={GITHUB_PAT_CREATE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#111827] py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+              >
+                <Github className="h-4 w-4" />
+                <span>去 GitHub 生成只读令牌（已预勾权限）</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
             )}
 
             <div className="space-y-2.5 text-xs">
@@ -243,13 +255,13 @@ export function DesktopSetupPage() {
               </div>
               <div>
                 <label className="mb-1 block text-[#6B7280]">
-                  备用访问令牌 {getMask("github") ? `（已保存：${getMask("github")}）` : ""}
+                  个人访问令牌 {getMask("github") ? `（已保存：${getMask("github")}）` : ""}
                 </label>
                 <input
                   type="password"
                   value={ghToken}
                   onChange={(e) => setGhToken(e.target.value)}
-                  placeholder="已通过一键授权可留空"
+                  placeholder={ghOAuth?.oauth_configured ? "已一键授权可留空" : "粘贴 ghp_..."}
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -283,8 +295,11 @@ export function DesktopSetupPage() {
             </div>
 
             <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-slate-700">
-              <div className="font-semibold text-[#111827]">快速绑定步骤：</div>
-              <p className="mt-1">1. 在实验电脑终端执行下方命令启动服务：</p>
+              <div className="font-semibold text-[#111827]">云端跨网绑定步骤：</div>
+              <p className="mt-1">
+                1. 确保实验电脑与后端云服务器已登录同一 Tailscale 账号，查看实验电脑的 `100.x.x.x` 专网 IP；
+              </p>
+              <p className="mt-1">2. 在实验电脑终端运行下方命令启动只读监控服务：</p>
               <div className="mt-1 flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
                 <span className="inline-flex items-center gap-1.5">
                   <Terminal className="h-3.5 w-3.5" />
@@ -300,7 +315,7 @@ export function DesktopSetupPage() {
                 </button>
               </div>
               <p className="mt-1.5">
-                2. 填写下方地址（本机填 `http://127.0.0.1:8004/mcp`，局域网填内网 IP，跨网填 Tailscale IP）与电脑 `backend/.env` 中的 `MCP_AUTH_TOKEN`，保存后点「测试连接」。
+                3. 在下方填入 `http://100.x.x.x:8004/mcp` 与实验电脑的访问口令（`MCP_AUTH_TOKEN`），保存后点「测试连接」。
               </p>
             </div>
 
@@ -314,11 +329,11 @@ export function DesktopSetupPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[#6B7280]">设备服务地址</label>
+                <label className="mb-1 block text-[#6B7280]">实验电脑专网服务地址</label>
                 <input
                   value={deviceUrl}
                   onChange={(e) => setDeviceUrl(e.target.value)}
-                  placeholder="例如：http://127.0.0.1:8004/mcp 或 http://100.x.x.x:8004/mcp"
+                  placeholder="http://100.x.x.x:8004/mcp"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -327,14 +342,13 @@ export function DesktopSetupPage() {
                 <input
                   value={deviceAlias}
                   onChange={(e) => setDeviceAlias(e.target.value)}
-                  placeholder="对应电脑 .env 中 DEVICE_EXPERIMENT_LOGS 的别名，如 train_main"
+                  placeholder="对应实验电脑 .env 中 DEVICE_EXPERIMENT_LOGS 的别名，如 train_main"
                   className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm outline-none focus:border-[#2563EB]"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[#6B7280]">
-                  设备访问口令（MCP_AUTH_TOKEN）{" "}
-                  {getMask("device_probe") ? `（已保存：${getMask("device_probe")}）` : ""}
+                  设备访问口令 {getMask("device_probe") ? `（已保存：${getMask("device_probe")}）` : ""}
                 </label>
                 <input
                   type="password"
@@ -413,8 +427,11 @@ export function DesktopSetupPage() {
           <section className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2 font-semibold text-[#111827]">
               <Bell className="h-5 w-5 text-emerald-600" />
-              <span>飞书提醒推送通道</span>
+              <span>飞书机器人强提醒兜底</span>
             </div>
+            <p className="text-[11px] leading-relaxed text-[#6B7280]">
+              在飞书群里添加「自定义机器人」并复制 Webhook 地址填入此处，即可在日程开始前 10 分钟和晚间结转时收到 100% 必达推送。
+            </p>
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="mb-1 block text-[#6B7280]">

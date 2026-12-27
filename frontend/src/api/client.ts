@@ -1,4 +1,5 @@
 import { useAppStore } from "../store/useAppStore";
+import { apiUrl } from "./config";
 
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const token = useAppStore.getState().token;
@@ -8,7 +9,7 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(input, { ...init, headers });
+  const response = await fetch(apiUrl(input), { ...init, headers });
 
   if (response.status === 401) {
     useAppStore.getState().clearAuth();
