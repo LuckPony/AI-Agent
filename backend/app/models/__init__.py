@@ -1,3 +1,4 @@
+from app.models.device import DevicePairRequest, UserDevice
 from app.models.event import Event, EventDependency
 from app.models.knowledge import EventReflection, VoiceJob
 from app.models.ledger import AgentTrace, CommitmentLedgerVersion, ContentHashRecord
@@ -18,4 +19,6 @@ __all__ = [
     "User",
     "UserIntegration",
     "DesktopPairingSession",
+    "UserDevice",
+    "DevicePairRequest",
 ]
