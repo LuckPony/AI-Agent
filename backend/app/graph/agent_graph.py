@@ -656,7 +656,16 @@ async def query_node(state: AgentState) -> AgentState:
 
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
     week_offset = 0
-    if query_scope == "next_week" or "下周" in user_text:
+    only_unfinished = False
+    if query_scope == "unfinished" or any(
+        k in user_text for k in ("未完成", "还没完成", "没做完", "没完成", "待办清单")
+    ):
+        only_unfinished = True
+        week_offset = 0
+        start_dt = day_start - timedelta(days=14)
+        end_dt = day_start + timedelta(days=30)
+        label = "近期未完成事项"
+    elif query_scope == "next_week" or "下周" in user_text:
         week_offset = 1
         _, _, start_dt, end_dt = get_sunday_week_bounds(now_dt, week_offset=1)
         label = "下周（周日~周六）"
@@ -687,6 +696,12 @@ async def query_node(state: AgentState) -> AgentState:
     tok = _active_owner_var.set(owner)
     try:
         rows = await _query_events_in_range(start_dt, end_dt)
+        if only_unfinished:
+            rows = [
+                r
+                for r in rows
+                if str(r.get("status") or "pending") not in {"done", "cancelled"}
+            ]
         raw_weekly = await _build_weekly_plan_payload(now_dt, week_offset=week_offset)
     finally:
         _active_owner_var.reset(tok)
@@ -1398,7 +1413,9 @@ async def _execute_persist(
 
             if decision == "replace":
                 for conflict in state.get("conflict_events") or []:
-                    c_ev = await event_repo.get_by_id(uuid.UUID(str(conflict["id"])))
+                    c_ev = await event_repo.get_by_id(
+                        uuid.UUID(str(conflict["id"])), owner_username=owner
+                    )
                     if c_ev is not None:
                         old_snap = build_event_snapshot(c_ev)
                         cancelled = await event_repo.update_event_fields(
@@ -1421,7 +1438,9 @@ async def _execute_persist(
             elif decision == "capacity_plan_a":
                 proposal = state.get("capacity_proposal") or {}
                 for item in proposal.get("plan_a_defer_items") or []:
-                    target_ev = await event_repo.get_by_id(uuid.UUID(str(item["event_id"])))
+                    target_ev = await event_repo.get_by_id(
+                        uuid.UUID(str(item["event_id"])), owner_username=owner
+                    )
                     if target_ev is None:
                         continue
                     old_snap = build_event_snapshot(target_ev)
@@ -1519,7 +1538,9 @@ async def _execute_persist(
 
             blocked_list = state.get("blocked_downstream_events") or []
             for item in blocked_list:
-                child = await event_repo.get_by_id(uuid.UUID(str(item["id"])))
+                child = await event_repo.get_by_id(
+                    uuid.UUID(str(item["id"])), owner_username=owner
+                )
                 if child is None:
                     continue
                 c_old = build_event_snapshot(child)
