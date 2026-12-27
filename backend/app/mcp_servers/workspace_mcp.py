@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 
 from app.core.calendar_anchor import get_local_tz, get_now
 from app.core.config import BACKEND_ROOT, settings
+from app.services.github_query_service import fetch_github_evidence_for_user
 
 mcp = MCPServer("workspace-mcp")
 
@@ -76,57 +77,14 @@ async def handle_fetch_github_commits(
     repo: str = "",
     since_days: int = 7,
     max_items: int = 15,
+    owner_username: str = "",
 ) -> dict[str, Any]:
-    target_repo = (repo or settings.github_default_repo).strip()
-    if not target_repo:
-        return {
-            "source": "github",
-            "items": [],
-            "note": "未配置 GITHUB_DEFAULT_REPO（格式 owner/repo），已跳过 GitHub 拉取。",
-        }
-
-    capped_items = max(1, min(max_items, 30))
-    since_iso = (datetime.now(UTC) - timedelta(days=max(1, min(since_days, 30)))).isoformat()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "ai-chief-of-staff-workspace-mcp",
-    }
-    if settings.github_token.strip():
-        headers["Authorization"] = f"Bearer {settings.github_token.strip()}"
-
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"https://api.github.com/repos/{target_repo}/commits",
-            headers=headers,
-            params={"since": since_iso, "per_page": capped_items},
-        )
-
-    if resp.status_code != 200:
-        return {
-            "source": "github",
-            "items": [],
-            "note": f"GitHub API 返回 HTTP {resp.status_code}（私有仓库需配置 GITHUB_TOKEN）。",
-        }
-
-    items: list[dict[str, Any]] = []
-    for row in resp.json()[:capped_items]:
-        sha = str(row.get("sha") or "")[:10]
-        commit = row.get("commit") or {}
-        message = str(commit.get("message") or "").strip()
-        first_line = message.splitlines()[0] if message else "(无提交说明)"
-        summary, _ = truncate_server_side(message, max_chars=280)
-        author_date = (commit.get("author") or {}).get("date") or get_now().isoformat()
-        items.append(
-            {
-                "source": "github",
-                "ref_id": f"{target_repo}@{sha}",
-                "title": f"[{target_repo}] {first_line[:120]}",
-                "summary": summary,
-                "url": row.get("html_url"),
-                "updated_at": author_date,
-            }
-        )
-    return {"source": "github", "items": items}
+    return await fetch_github_evidence_for_user(
+        owner_username=owner_username,
+        repo=repo,
+        since_days=since_days,
+        max_items=max_items,
+    )
 
 
 def _git_log_sync(repo_dir: Path, since_days: int, max_items: int) -> list[dict[str, Any]]:
@@ -330,9 +288,15 @@ async def fetch_github_commits(
     repo: str = "",
     since_days: int = 7,
     max_items: int = 15,
+    owner_username: str = "",
 ) -> dict[str, Any]:
-    """只读拉取指定 GitHub 仓库近期 Commit 摘要（服务端截断）。"""
-    return await handle_fetch_github_commits(repo=repo, since_days=since_days, max_items=max_items)
+    """只读拉取指定租户绑定 GitHub 账号或仓库近期 Commit 摘要（服务端截断）。"""
+    return await handle_fetch_github_commits(
+        repo=repo,
+        since_days=since_days,
+        max_items=max_items,
+        owner_username=owner_username,
+    )
 
 
 @mcp.tool()

@@ -256,14 +256,23 @@ class MCPToolClient:
         repo: str = "",
         since_days: int = 7,
         max_items: int = 15,
+        owner_username: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         return await self._invoke_with_fallback(
             server_name="workspace-mcp",
             server_url=settings.mcp_workspace_url,
             tool_name="fetch_github_commits",
-            arguments={"repo": repo, "since_days": since_days, "max_items": max_items},
+            arguments={
+                "repo": repo,
+                "since_days": since_days,
+                "max_items": max_items,
+                "owner_username": owner_username,
+            },
             fallback_fn=lambda: handle_fetch_github_commits(
-                repo=repo, since_days=since_days, max_items=max_items
+                repo=repo,
+                since_days=since_days,
+                max_items=max_items,
+                owner_username=owner_username,
             ),
             count_key="items",
         )

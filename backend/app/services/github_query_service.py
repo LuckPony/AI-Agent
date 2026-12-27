@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from app.core.calendar_anchor import get_local_tz, get_now
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.repositories.user_repo import IntegrationRepository, UserRepository
@@ -287,3 +288,269 @@ async def query_user_github_status_and_commits(
     base_result["commit_count"] = len(commits)
     base_result["commits"] = commits
     return base_result
+
+
+def _truncate_summary(text: str, max_chars: int = 280) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars] + "..."
+
+
+async def resolve_user_github_credentials(
+    owner_username: str = "",
+    requested_repo: str = "",
+) -> dict[str, Any]:
+    """按租户严格隔离地解析 GitHub 凭据（仅管理员或未指定租户时允许回退全局 .env 配置）。"""
+    cleaned_owner = owner_username.strip()
+    token = ""
+    user_repo = ""
+    github_login = ""
+    decrypt_error: str | None = None
+
+    if cleaned_owner:
+        async with AsyncSessionLocal() as session:
+            user = await UserRepository(session).get_by_username(cleaned_owner)
+            if user is not None:
+                int_repo = IntegrationRepository(session)
+                record = await int_repo.get_by_provider(user.id, "github")
+                if record is not None and record.is_enabled:
+                    cfg = dict(record.config_json or {})
+                    user_repo = str(cfg.get("repo") or "").strip()
+                    github_login = str(cfg.get("github_login") or "").strip()
+                    if record.encrypted_secret:
+                        try:
+                            token = (int_repo.get_decrypted_secret(record) or "").strip()
+                        except Exception as exc:
+                            logger.warning(
+                                "github_secret_decrypt_failed",
+                                owner=cleaned_owner,
+                                error=str(exc),
+                            )
+                            decrypt_error = (
+                                "已保存 GitHub 凭据，但解密失败，请前往「我的 → GitHub 代码关联」重新授权。"
+                            )
+
+    allow_global_fallback = not cleaned_owner or cleaned_owner == settings.admin_username
+    fallback_token = settings.github_token.strip() if allow_global_fallback else ""
+    fallback_repo = settings.github_default_repo.strip() if allow_global_fallback else ""
+
+    eff_token = token or fallback_token
+    eff_repo = requested_repo.strip() or user_repo or fallback_repo
+    configured = bool(eff_token or eff_repo or github_login or decrypt_error)
+
+    return {
+        "configured": configured,
+        "token": eff_token,
+        "repo": eff_repo,
+        "github_login": github_login,
+        "decrypt_error": decrypt_error,
+    }
+
+
+async def has_user_github_binding(owner_username: str) -> bool:
+    creds = await resolve_user_github_credentials(owner_username)
+    return bool(creds.get("configured"))
+
+
+async def fetch_github_evidence_for_user(
+    *,
+    owner_username: str = "",
+    repo: str = "",
+    since_days: int = 7,
+    max_items: int = 15,
+) -> dict[str, Any]:
+    """按当前租户个人 GitHub 绑定只读拉取近期 Commit 证据（绝不将明文 Token 透出到 MCP 参数/Trace）。"""
+    creds = await resolve_user_github_credentials(owner_username, requested_repo=repo)
+    if creds.get("decrypt_error"):
+        return {"source": "github", "items": [], "note": str(creds["decrypt_error"])}
+    if not creds.get("configured"):
+        return {
+            "source": "github",
+            "items": [],
+            "note": "当前账号尚未绑定 GitHub，已跳过 GitHub 拉取。",
+        }
+
+    token = str(creds.get("token") or "")
+    target_repo = str(creds.get("repo") or "").strip()
+    github_login = str(creds.get("github_login") or "").strip()
+
+    capped_items = max(1, min(max_items, 30))
+    since_dt = datetime.now(UTC) - timedelta(days=max(1, min(since_days, 30)))
+    since_iso = since_dt.isoformat().replace("+00:00", "Z")
+    since_date_str = since_dt.strftime("%Y-%m-%d")
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ai-chief-of-staff-workspace-mcp",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    items: list[dict[str, Any]] = []
+    seen_shas: set[str] = set()
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+            if not target_repo and not github_login and token:
+                me_resp = await client.get("https://api.github.com/user")
+                if me_resp.status_code == 401:
+                    return {
+                        "source": "github",
+                        "items": [],
+                        "note": "GitHub 授权已失效或令牌过期，请前往「我的 → GitHub 代码关联」重新授权。",
+                    }
+                if me_resp.is_success:
+                    github_login = str(me_resp.json().get("login") or "").strip()
+
+            if target_repo and "/" in target_repo:
+                resp = await client.get(
+                    f"https://api.github.com/repos/{target_repo}/commits",
+                    params={"since": since_iso, "per_page": capped_items},
+                )
+                if resp.status_code == 401:
+                    return {
+                        "source": "github",
+                        "items": [],
+                        "note": "GitHub 授权已失效，请重新授权后再拉取提交。",
+                    }
+                if resp.status_code == 404:
+                    return {
+                        "source": "github",
+                        "items": [],
+                        "note": f"未能访问仓库 `{target_repo}`，请检查仓库名或授权范围。",
+                    }
+                if resp.status_code == 403:
+                    return {
+                        "source": "github",
+                        "items": [],
+                        "note": "GitHub API 访问受限或已达到速率上限，请稍后再试。",
+                    }
+                resp.raise_for_status()
+                for row in resp.json()[:capped_items]:
+                    sha = str(row.get("sha") or "")[:10]
+                    if sha and sha in seen_shas:
+                        continue
+                    if sha:
+                        seen_shas.add(sha)
+                    commit = row.get("commit") or {}
+                    message = str(commit.get("message") or "").strip()
+                    first_line = message.splitlines()[0] if message else "(无提交说明)"
+                    author_date = (commit.get("author") or {}).get("date") or get_now().isoformat()
+                    items.append(
+                        {
+                            "source": "github",
+                            "ref_id": f"{target_repo}@{sha}",
+                            "title": f"[{target_repo}] {first_line[:120]}",
+                            "summary": _truncate_summary(message),
+                            "url": row.get("html_url"),
+                            "updated_at": author_date,
+                        }
+                    )
+            elif github_login:
+                ev_resp = await client.get(
+                    f"https://api.github.com/users/{github_login}/events",
+                    params={"per_page": 100},
+                )
+                if ev_resp.status_code == 401:
+                    return {
+                        "source": "github",
+                        "items": [],
+                        "note": "GitHub 授权已失效，请重新授权后再拉取提交。",
+                    }
+                if ev_resp.is_success:
+                    for ev in ev_resp.json():
+                        if len(items) >= capped_items:
+                            break
+                        if ev.get("type") != "PushEvent":
+                            continue
+                        ev_dt = _parse_iso_dt(str(ev.get("created_at") or ""))
+                        if ev_dt is None or ev_dt < since_dt:
+                            continue
+                        ev_repo = str((ev.get("repo") or {}).get("name") or "")
+                        payload = ev.get("payload") or {}
+                        for c in payload.get("commits") or []:
+                            if len(items) >= capped_items:
+                                break
+                            full_sha = str(c.get("sha") or "")
+                            sha = full_sha[:10]
+                            if sha and sha in seen_shas:
+                                continue
+                            if sha:
+                                seen_shas.add(sha)
+                            message = str(c.get("message") or "").strip()
+                            first_line = message.splitlines()[0] if message else "(无提交说明)"
+                            items.append(
+                                {
+                                    "source": "github",
+                                    "ref_id": f"{ev_repo}@{sha}",
+                                    "title": f"[{ev_repo}] {first_line[:120]}",
+                                    "summary": _truncate_summary(message),
+                                    "url": (
+                                        f"https://github.com/{ev_repo}/commit/{full_sha}"
+                                        if ev_repo and full_sha
+                                        else None
+                                    ),
+                                    "updated_at": str(ev.get("created_at") or get_now().isoformat()),
+                                }
+                            )
+
+                if not items:
+                    search_resp = await client.get(
+                        "https://api.github.com/search/commits",
+                        params={
+                            "q": f"author:{github_login} committer-date:>={since_date_str}",
+                            "per_page": capped_items,
+                            "sort": "committer-date",
+                            "order": "desc",
+                        },
+                    )
+                    if search_resp.is_success:
+                        for row in search_resp.json().get("items") or []:
+                            if len(items) >= capped_items:
+                                break
+                            sha = str(row.get("sha") or "")[:10]
+                            if sha and sha in seen_shas:
+                                continue
+                            if sha:
+                                seen_shas.add(sha)
+                            commit = row.get("commit") or {}
+                            message = str(commit.get("message") or "").strip()
+                            first_line = message.splitlines()[0] if message else "(无提交说明)"
+                            c_date = str(
+                                (commit.get("committer") or {}).get("date")
+                                or get_now().isoformat()
+                            )
+                            c_dt = _parse_iso_dt(c_date)
+                            if c_dt is not None and c_dt < since_dt:
+                                continue
+                            repo_name = str((row.get("repository") or {}).get("full_name") or "")
+                            items.append(
+                                {
+                                    "source": "github",
+                                    "ref_id": f"{repo_name}@{sha}",
+                                    "title": f"[{repo_name}] {first_line[:120]}",
+                                    "summary": _truncate_summary(message),
+                                    "url": row.get("html_url"),
+                                    "updated_at": c_date,
+                                }
+                            )
+            else:
+                return {
+                    "source": "github",
+                    "items": [],
+                    "note": "已绑定 GitHub，但未获取到账号名或默认仓库。请在「我的 → GitHub 代码关联」填写默认仓库（owner/repo）或重新授权。",
+                }
+    except httpx.TimeoutException:
+        return {"source": "github", "items": [], "note": "连接 GitHub API 超时，请稍后再试。"}
+    except httpx.HTTPStatusError as exc:
+        return {
+            "source": "github",
+            "items": [],
+            "note": f"GitHub API 返回 HTTP {exc.response.status_code}，请稍后再试。",
+        }
+    except Exception as exc:
+        logger.warning("github_evidence_fetch_failed", owner=owner_username, error=str(exc))
+        return {"source": "github", "items": [], "note": "暂时无法连接 GitHub，请稍后再试。"}
+
+    return {"source": "github", "items": items}

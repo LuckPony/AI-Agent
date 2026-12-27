@@ -14,6 +14,7 @@ from app.core.logging import get_logger
 from app.core.notifier import notifier
 from app.repositories.event_repo import EventRepository
 from app.repositories.workspace_repo import WorkspaceLinkRepository
+from app.services.github_query_service import has_user_github_binding
 from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
@@ -105,8 +106,12 @@ async def generate_pre_meeting_briefing(
             workspace_evidence.append({**item, "linked": False})
             seen_refs.add(key)
 
-    if settings.github_default_repo.strip():
-        gh_res, gh_trace = await mcp_client.fetch_github_commits(since_days=7, max_items=4)
+    if await has_user_github_binding(event.owner_username):
+        gh_res, gh_trace = await mcp_client.fetch_github_commits(
+            since_days=7,
+            max_items=5,
+            owner_username=event.owner_username,
+        )
         mcp_calls.append(gh_trace)
         commit_items = gh_res.get("items") or []
     else:

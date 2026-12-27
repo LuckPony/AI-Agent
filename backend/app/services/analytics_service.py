@@ -25,6 +25,7 @@ from app.schemas.analytics import (
     WeeklyReportResponse,
 )
 from app.services.calendar_service import get_sunday_week_bounds
+from app.services.github_query_service import has_user_github_binding
 from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
@@ -524,13 +525,26 @@ async def generate_weekly_report(
     mcp_calls: list[dict[str, Any]] = []
 
     try:
-        git_data, git_trace = await mcp_client.scan_local_git_commits(since_days=7, max_items=10)
-        mcp_calls.append(git_trace)
-        for item in git_data.get("items") or []:
-            title = str(item.get("title") or "").strip()
-            if title and title not in seen_titles:
-                seen_titles.add(title)
-                evidence_items.append({"source": "local_git", "title": title})
+        if await has_user_github_binding(owner_username):
+            gh_data, gh_trace = await mcp_client.fetch_github_commits(
+                since_days=7,
+                max_items=15,
+                owner_username=owner_username,
+            )
+            mcp_calls.append(gh_trace)
+            for item in gh_data.get("items") or []:
+                title = str(item.get("title") or "").strip()
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    evidence_items.append({"source": "github", "title": title})
+        else:
+            git_data, git_trace = await mcp_client.scan_local_git_commits(since_days=7, max_items=10)
+            mcp_calls.append(git_trace)
+            for item in git_data.get("items") or []:
+                title = str(item.get("title") or "").strip()
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    evidence_items.append({"source": "local_git", "title": title})
     except Exception as exc:
         logger.warning("weekly_report_git_scan_skipped", error=str(exc))
 

@@ -12,7 +12,6 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.repositories.event_repo import EventRepository
-from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.repositories.workspace_repo import WorkspaceLinkRepository
 from app.schemas.workspace import (
     BriefingCardResponse,
@@ -23,6 +22,7 @@ from app.schemas.workspace import (
     WorkspaceEvidenceItem,
 )
 from app.services.briefing_service import generate_pre_meeting_briefing
+from app.services.github_query_service import resolve_user_github_credentials
 from app.services.mcp_client import mcp_client
 
 router = APIRouter(prefix="/api", tags=["workspace-briefing-v3b"])
@@ -43,7 +43,6 @@ async def fetch_workspace_evidence(
     since_days: int = Query(default=7, ge=1, le=30),
     include_notion: bool = Query(default=True),
     current_user: str = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
 ) -> WorkspaceEvidenceFeedResponse:
     """经 workspace-mcp 拉取本周 GitHub / 本地 Git Commit、本地白名单文档与 Notion 改动。"""
     mcp_calls: list[dict[str, Any]] = []
@@ -54,20 +53,13 @@ async def fetch_workspace_evidence(
     mcp_calls.append(docs_trace)
     raw_items.extend(docs_res.get("items") or [])
 
-    user_gh_repo = ""
-    user = await UserRepository(session).get_by_username(current_user)
-    if user is not None:
-        gh_int = await IntegrationRepository(session).get_by_provider(user.id, "github")
-        if gh_int is not None and gh_int.is_enabled:
-            user_gh_repo = str((gh_int.config_json or {}).get("repo") or "").strip()
-
-    fallback_repo = (
-        settings.github_default_repo if current_user == settings.admin_username else ""
-    )
-    target_repo = (repo or user_gh_repo or fallback_repo).strip()
-    if target_repo:
+    gh_creds = await resolve_user_github_credentials(current_user, requested_repo=repo)
+    if gh_creds.get("configured"):
         gh_res, gh_trace = await mcp_client.fetch_github_commits(
-            repo=target_repo, since_days=since_days, max_items=15
+            repo=str(gh_creds.get("repo") or ""),
+            since_days=since_days,
+            max_items=15,
+            owner_username=current_user,
         )
         mcp_calls.append(gh_trace)
         raw_items.extend(gh_res.get("items") or [])
