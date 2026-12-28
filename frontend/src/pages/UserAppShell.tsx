@@ -21,7 +21,6 @@ import {
   updateUserProfile,
   uploadVoiceNote,
 } from "../api/chat";
-import { DesktopUpdateModal } from "../components/DesktopUpdateModal";
 import { LoginView } from "../components/LoginView";
 import { ReflectionModal } from "../components/ReflectionModal";
 import { extractIcsToken } from "../api/config";
@@ -908,7 +907,6 @@ export function UserAppShell() {
           })}
         </nav>
 
-        <DesktopUpdateModal username={username} />
         <ReflectionModal
           event={reflectTarget}
           busy={reflectBusy}

@@ -268,9 +268,8 @@ async def call_my_device_rpc(
 @router.get("/devices/agent/latest", response_model=DesktopAgentReleaseResponse)
 async def get_latest_desktop_agent_release(
     refresh: bool = Query(default=False),
-    _current_user: str = Depends(get_current_user),
 ) -> DesktopAgentReleaseResponse:
-    """获取最新桌面端 .exe 版本号与校验信息，供 PWA 自动检测更新与展示下载入口。"""
+    """获取最新桌面端 .exe 公开版本元数据（供桌面端启动自检与 PWA 下载入口读取）。"""
     info = await get_latest_desktop_release(force_refresh=refresh)
     return DesktopAgentReleaseResponse(
         available=info.available,

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
+import httpx
 import pystray
 from PIL import Image, ImageDraw
 
@@ -17,8 +19,21 @@ from chief_agent.config import (
     is_autostart_enabled,
     set_autostart_enabled,
 )
+from chief_agent.tools import execute_tool
 
 _tk_lock = threading.Lock()
+_VER_RE = re.compile(r"^(?:desktop-)?v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
+
+
+def _parse_semver(raw: str | None) -> tuple[int, int, int]:
+    m = _VER_RE.fullmatch((raw or "").strip())
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _is_newer_version(latest: str | None, current: str | None) -> bool:
+    return _parse_semver(latest) > _parse_semver(current)
 
 
 def _create_status_icon(status: str) -> Image.Image:
@@ -181,6 +196,81 @@ class ChiefTrayApp:
             self._handle_notify("开机自启", "已开启开机自动启动" if target else "已关闭开机自动启动")
         self._refresh_menu()
 
+    def _check_update(self, *, interactive: bool = False) -> None:
+        def _worker() -> None:
+            server = self.config.normalized_server_url()
+            try:
+                resp = httpx.get(
+                    f"{server}/api/devices/agent/latest",
+                    params={"refresh": "true"} if interactive else None,
+                    timeout=10.0,
+                )
+                resp.raise_for_status()
+                info = resp.json()
+            except Exception as exc:
+                if interactive:
+                    self._run_tk_dialog(
+                        lambda _r: messagebox.showwarning(
+                            "检查更新失败",
+                            f"暂时无法连接更新服务器（{server}）：\n{exc}",
+                        )
+                    )
+                return
+
+            if not info.get("available"):
+                if interactive:
+                    self._run_tk_dialog(
+                        lambda _r: messagebox.showinfo("检查更新", f"当前已是最新版本 v{__version__}。")
+                    )
+                return
+
+            latest_ver = str(info.get("version") or "").strip()
+            if not _is_newer_version(latest_ver, __version__):
+                if interactive:
+                    self._run_tk_dialog(
+                        lambda _r: messagebox.showinfo("检查更新", f"当前已是最新版本 v{__version__}。")
+                    )
+                return
+
+            notes = str(info.get("notes") or "").strip()
+            notes_block = f"\n\n更新内容：\n{notes[:260]}" if notes else ""
+            confirm = self._run_tk_dialog(
+                lambda _r: messagebox.askyesno(
+                    f"发现新版本 v{latest_ver}",
+                    f"检测到懂事助手桌面端有新版本可更新：\n当前版本：v{__version__}\n最新版本：v{latest_ver}"
+                    f"{notes_block}\n\n是否立即下载并自动安装重启？",
+                )
+            )
+            if not confirm:
+                return
+
+            ok, data, error = execute_tool(
+                "self_update",
+                {
+                    "version": latest_ver,
+                    "sha256": str(info.get("sha256") or "").strip(),
+                },
+                self.config,
+                notify=self._handle_notify,
+            )
+            if not ok:
+                self._run_tk_dialog(
+                    lambda _r: messagebox.showerror("自动更新失败", error or "更新过程中出现异常，请稍后重试。")
+                )
+                return
+
+            if data.get("restarting"):
+                self.runtime.stop()
+                self._handle_update_exit()
+            else:
+                msg = str(data.get("message") or f"已下载新版本 v{latest_ver}。")
+                self._run_tk_dialog(lambda _r: messagebox.showinfo("更新已就绪", msg))
+
+        threading.Thread(target=_worker, name="chief-agent-update-check", daemon=True).start()
+
+    def _on_check_update(self, _icon, _item) -> None:
+        self._check_update(interactive=True)
+
     def _handle_update_exit(self) -> None:
         try:
             self.icon.stop()
@@ -206,6 +296,7 @@ class ChiefTrayApp:
             pystray.MenuItem("清空授权文件夹", self._on_clear_dirs, enabled=dir_count > 0),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开操作审计日志 (audit.log)", self._on_open_audit),
+            pystray.MenuItem("检查新版本...", self._on_check_update),
             pystray.MenuItem("配置服务器地址...", self._on_set_server),
             pystray.MenuItem(
                 "开机自动启动",
@@ -218,4 +309,5 @@ class ChiefTrayApp:
 
     def run(self) -> None:
         self.runtime.start()
+        self._check_update(interactive=False)
         self.icon.run()
