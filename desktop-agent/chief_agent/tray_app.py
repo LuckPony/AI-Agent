@@ -163,6 +163,23 @@ class ChiefTrayApp:
 
         self._run_async_dialog(_worker)
 
+    def _on_set_sunlogin(self, _icon, _item) -> None:
+        def _worker() -> None:
+            selected = self._run_tk_dialog(
+                lambda _r: filedialog.askopenfilename(
+                    title="选择向日葵可执行文件（SunloginClient.exe 或 AweSun.exe）",
+                    filetypes=[("可执行文件", "*.exe"), ("所有文件", "*.*")],
+                )
+            )
+            if not selected:
+                return
+            self.config.sunlogin_exe_path = os.path.normpath(str(selected))
+            self.config.save()
+            self._handle_notify("向日葵路径已保存", self.config.sunlogin_exe_path)
+            self._refresh_menu()
+
+        self._run_async_dialog(_worker)
+
     def _on_set_server(self, _icon, _item) -> None:
         def _worker() -> None:
             new_url = self._run_tk_dialog(
@@ -393,6 +410,7 @@ class ChiefTrayApp:
             pystray.MenuItem("清空授权文件夹", self._on_clear_dirs, enabled=dir_count > 0),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开操作审计日志 (audit.log)", self._on_open_audit),
+            pystray.MenuItem("设置向日葵路径...", self._on_set_sunlogin),
             pystray.MenuItem("检查新版本...", self._on_check_update),
             pystray.MenuItem("配置服务器地址...", self._on_set_server),
             pystray.MenuItem(

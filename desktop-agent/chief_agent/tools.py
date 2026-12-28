@@ -56,7 +56,17 @@ _COMMON_SUNLOGIN_PATHS = (
     Path(r"C:\Program Files\Oray\SunLogin\SunloginClient\SunloginClient.exe"),
     Path(r"C:\Program Files (x86)\Oray\SunLogin\SunloginClient\SunloginClient.exe"),
     Path(r"D:\Program Files\Oray\SunLogin\SunloginClient\SunloginClient.exe"),
+    Path(r"E:\Program Files\Oray\SunLogin\SunloginClient\SunloginClient.exe"),
+    Path(r"C:\Program Files\Oray\AweSun\AweSun.exe"),
+    Path(r"C:\Program Files (x86)\Oray\AweSun\AweSun.exe"),
+    Path(r"D:\Program Files\Oray\AweSun\AweSun.exe"),
+    Path(r"C:\Program Files\Oray\SunLogin\AweSun.exe"),
+    Path(r"D:\Oray\SunLogin\SunloginClient\SunloginClient.exe"),
+    Path(r"D:\SunloginClient\SunloginClient.exe"),
 )
+
+_SUNLOGIN_EXE_NAMES = ("sunloginclient.exe", "awesun.exe", "sunlogin.exe")
+_SUNLOGIN_KEYWORDS = ("向日葵", "sunlogin", "awesun", "oray", "贝锐")
 
 _COMMON_VSCODE_PATHS = (
     Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe",
@@ -120,15 +130,141 @@ def _probe_processes() -> list[str]:
     return items
 
 
+def _extract_exe_from_reg_value(raw: str) -> Path | None:
+    cleaned = raw.strip().strip('"')
+    if not cleaned:
+        return None
+    if "," in cleaned and ".exe" in cleaned.lower():
+        cleaned = cleaned.split(",", maxsplit=1)[0].strip().strip('"')
+    p = Path(cleaned)
+    if p.is_file() and p.suffix.lower() == ".exe":
+        return p
+    if p.is_dir():
+        for exe_name in _SUNLOGIN_EXE_NAMES:
+            for cand in (p / exe_name, p / "SunloginClient" / exe_name):
+                if cand.is_file():
+                    return cand
+    return None
+
+
+def _find_sunlogin_in_registry() -> Path | None:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    # 1. App Paths
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for exe_name in ("SunloginClient.exe", "AweSun.exe"):
+            try:
+                with winreg.OpenKey(
+                    root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+                ) as k:
+                    val, _ = winreg.QueryValueEx(k, "")
+                    found = _extract_exe_from_reg_value(str(val))
+                    if found:
+                        return found
+            except OSError:
+                continue
+
+    # 2. Uninstall 表（支持任意盘符/自定义安装目录）
+    uninstall_keys = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    )
+    for root, base_path in uninstall_keys:
+        try:
+            with winreg.OpenKey(root, base_path) as parent:
+                sub_count, _, _ = winreg.QueryInfoKey(parent)
+                for idx in range(sub_count):
+                    try:
+                        sub_name = winreg.EnumKey(parent, idx)
+                        with winreg.OpenKey(parent, sub_name) as sub:
+                            display_name = ""
+                            publisher = ""
+                            try:
+                                display_name = str(winreg.QueryValueEx(sub, "DisplayName")[0] or "")
+                            except OSError:
+                                pass
+                            try:
+                                publisher = str(winreg.QueryValueEx(sub, "Publisher")[0] or "")
+                            except OSError:
+                                pass
+                            hay = f"{display_name} {publisher}".lower()
+                            if not any(kw in hay for kw in _SUNLOGIN_KEYWORDS):
+                                continue
+                            for field in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                                try:
+                                    raw = str(winreg.QueryValueEx(sub, field)[0] or "")
+                                    # InstallLocation 可能是目录，UninstallString 可能是卸载程序目录
+                                    found = _extract_exe_from_reg_value(raw)
+                                    if found and any(
+                                        n in found.name.lower() for n in _SUNLOGIN_EXE_NAMES
+                                    ):
+                                        return found
+                                    if raw.strip():
+                                        parent_dir = Path(raw.strip().strip('"')).parent
+                                        found2 = _extract_exe_from_reg_value(str(parent_dir))
+                                        if found2:
+                                            return found2
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return None
+
+
+def _find_sunlogin_in_processes() -> Path | None:
+    for proc in psutil.process_iter(attrs=["name", "exe"]):
+        try:
+            name = str(proc.info.get("name") or "").lower()
+            if name in _SUNLOGIN_EXE_NAMES:
+                exe = str(proc.info.get("exe") or "").strip()
+                if exe and Path(exe).is_file():
+                    return Path(exe)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return None
+
+
 def _find_sunlogin(cfg: AgentConfig) -> Path | None:
     if cfg.sunlogin_exe_path.strip():
         cand = Path(cfg.sunlogin_exe_path.strip()).expanduser()
         if cand.exists() and cand.is_file():
             return cand
+
+    found: Path | None = None
     for p in _COMMON_SUNLOGIN_PATHS:
         if p.exists() and p.is_file():
-            return p
-    return None
+            found = p
+            break
+    if found is None:
+        found = _find_sunlogin_in_registry()
+    if found is None:
+        found = _find_sunlogin_in_processes()
+    if found is None:
+        for cmd in ("SunloginClient", "AweSun"):
+            which_exe = shutil.which(cmd)
+            if which_exe and Path(which_exe).is_file():
+                found = Path(which_exe)
+                break
+
+    # 自动记住探测到的真实路径，下次秒开
+    if found is not None and str(found) != cfg.sunlogin_exe_path:
+        cfg.sunlogin_exe_path = str(found)
+        try:
+            cfg.save()
+        except Exception:
+            pass
+    return found
 
 
 def _find_vscode() -> Path | None:
@@ -330,7 +466,7 @@ def _tool_launch_app(
             return {
                 "app": app_name,
                 "launched": False,
-                "message": "未在默认安装目录找到向日葵客户端，请先在本机安装向日葵或检查安装路径。",
+                "message": "未自动检测到向日葵客户端。请右键右下角「懂事助手」托盘图标 → 选择「设置向日葵路径...」手动指定 SunloginClient.exe 或 AweSun.exe。",
             }
         subprocess.Popen([str(exe)], shell=False)
         msg = f"已安全打开向日葵客户端（原因：{reason}）。"
