@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.redis_lock import get_redis
 from app.services.tenant_integrations import resolve_user_feishu_webhook
+from app.services.web_push_service import send_web_push_to_user
 
 logger = get_logger(__name__)
 
@@ -58,6 +59,34 @@ class RedisSSENotifier:
             return True
         except Exception as exc:
             logger.warning("sse_notifier_failed", error=str(exc))
+            return False
+
+
+class WebPushNotifier:
+    """标准 Web Push (VAPID) 通道：手机锁屏或关闭 PWA 后仍可通过系统推送弹出通知。"""
+
+    async def send(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any] | None = None,
+        target_user: str | None = None,
+    ) -> bool:
+        if not target_user:
+            return False
+        try:
+            sent = await send_web_push_to_user(
+                target_user=target_user,
+                title=title,
+                body=body,
+                event_type=event_type,
+                payload=payload,
+            )
+            return sent > 0
+        except Exception as exc:
+            logger.warning("web_push_notifier_failed", error=str(exc))
             return False
 
 
@@ -168,6 +197,7 @@ class CompositeNotifier:
 notifier = CompositeNotifier(
     channels=[
         RedisSSENotifier(),
+        WebPushNotifier(),
         FeishuWebhookNotifier(),
         SMTPEmailNotifier(),
     ]

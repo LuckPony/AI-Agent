@@ -3,6 +3,7 @@ from __future__ import annotations
 import calendar
 import hmac
 from datetime import date, datetime, timedelta
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
@@ -32,9 +33,11 @@ from app.schemas.schedule import (
 from app.services.calendar_service import (
     assemble_weekly_plan,
     build_ics_feed,
+    build_single_event_ics,
     get_sunday_week_bounds,
 )
 from app.services.communication_service import generate_communication_draft
+from app.services.web_push_service import get_vapid_public_key, send_web_push_to_user
 from app.workers.scheduler import trigger_nightly_rollover
 
 router = APIRouter(prefix="/api", tags=["schedule-v3"])
@@ -163,7 +166,45 @@ async def get_ics_feed(
     return Response(
         content=ics_content,
         media_type="text/calendar; charset=utf-8",
-        headers={"Content-Disposition": 'inline; filename="chief-of-staff.ics"'},
+        headers={
+            "Content-Disposition": 'inline; filename="dongshi-assistant.ics"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+
+
+@router.get("/calendar/event/{event_id}.ics")
+async def get_single_event_ics(
+    event_id: UUID,
+    token: str = Query(..., min_length=8),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    """单条日程 .ics 导出：手机点击即可立刻导入系统日历并激活提前 10 分钟原生闹钟。"""
+    owner_username: str | None = None
+    user = await UserRepository(session).get_by_ics_token(token)
+    if user is not None:
+        owner_username = user.username
+    elif hmac.compare_digest(token, settings.ics_feed_token):
+        owner_username = settings.admin_username
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的日历 Token。",
+        )
+
+    ev = await EventRepository(session).get_by_id(event_id, owner_username=owner_username)
+    if ev is None or ev.start_time is None:
+        raise HTTPException(status_code=404, detail="未找到带明确时间的日程事件。")
+
+    ics_content = build_single_event_ics(ev)
+    return Response(
+        content=ics_content,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="event-{event_id}.ics"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
     )
 
 
@@ -264,6 +305,26 @@ async def create_communication_draft(
         proposed_time=proposed_time,
     )
     return CommunicationDraftResponse(audience=payload.audience, draft_text=draft)
+
+
+@router.get("/notifications/vapid-public-key")
+async def get_push_vapid_public_key() -> dict[str, object]:
+    """返回 Web Push VAPID 公钥（用于浏览器 / 手机 PWA 订阅后台锁屏推送）。"""
+    return {"public_key": get_vapid_public_key(), "configured": True}
+
+
+@router.post("/notifications/push-test")
+async def test_web_push(
+    current_user: str = Depends(get_current_user),
+) -> dict[str, object]:
+    """通过服务端真实 Web Push 通道向当前用户已订阅的手机/浏览器发送一条验证推送。"""
+    sent = await send_web_push_to_user(
+        target_user=current_user,
+        title="懂事助手 · 后台推送测试",
+        body="太棒了！锁屏或切到后台时，重要日程提醒也能准时弹到你的手机上。",
+        event_type="test",
+    )
+    return {"sent_count": sent}
 
 
 @router.post("/notifications/push-subscribe")

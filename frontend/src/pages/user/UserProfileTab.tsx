@@ -32,6 +32,7 @@ import {
 import { fetchMyDevices, type UserDeviceItem } from "../../api/devices";
 import { buildPublicApiUrl, buildWebcalUrl } from "../../api/config";
 import { MyDevicesModal } from "../../components/MyDevicesModal";
+import { ensureWebPushSubscribed, sendServerPushTest } from "../../lib/webPush";
 import type {
   EventRecord,
   GithubOAuthStartResponse,
@@ -224,9 +225,14 @@ export function UserProfileTab({
       const res = await Notification.requestPermission();
       setNotifPermission(res);
       if (res === "granted") {
-        setNotifHint("已成功开启系统通知！以后日程提醒会自动弹窗提示。");
+        const pushOk = await ensureWebPushSubscribed();
+        setNotifHint(
+          pushOk
+            ? "已开启系统通知并绑定后台锁屏推送！以后即使关闭网页或锁屏也会准时提醒。"
+            : "已开启通知权限，但后台推送订阅未成功（请确认通过 HTTPS 打开且已添加到主屏幕）。"
+        );
       } else if (res === "denied") {
-        setNotifHint("通知权限已被拒绝，如需开启请前往手机或浏览器站点设置中允许通知。");
+        setNotifHint("通知权限已被拒绝，如需开启请前往手机「设置 → 懂事助手 → 通知」中允许。");
       }
     } catch {
       setNotifHint("未能弹出通知授权框，请确认当前是通过 HTTPS 域名访问。");
@@ -240,18 +246,27 @@ export function UserProfileTab({
       return;
     }
     try {
+      const subscribed = await ensureWebPushSubscribed();
+      if (subscribed) {
+        const sent = await sendServerPushTest();
+        if (sent > 0) {
+          setNotifHint("已通过真实后台推送发出验证通知！现在可以锁屏验证是否弹出。");
+          return;
+        }
+      }
       const reg = await navigator.serviceWorker?.getRegistration();
       if (reg) {
-        await reg.showNotification("懂事助手 · 测试提醒", {
-          body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
+        await reg.showNotification("懂事助手 · 本地测试提醒", {
+          body: "前台通知正常！但后台推送通道暂未就绪，请检查 HTTPS 或重新打开 App。",
+          icon: "/icon-192.png",
           tag: "chief-of-staff-test",
         });
       } else {
-        new Notification("懂事助手 · 测试提醒", {
-          body: "通知通道已打通！重要日程开始前 10 分钟将会在这里提醒你。",
+        new Notification("懂事助手 · 本地测试提醒", {
+          body: "前台通知正常！重要日程开始前 10 分钟将会提醒你。",
         });
       }
-      setNotifHint("已发送一条测试通知，请留意设备顶部提示。");
+      setNotifHint("已发送本地测试通知；若锁屏收不到，请绑定下方「飞书机器人」或使用「加入手机日历」。");
     } catch {
       setNotifHint("测试通知发送失败，请检查系统是否开启了勿扰模式。");
     }
@@ -275,7 +290,8 @@ export function UserProfileTab({
 
   return (
     <div className="flex h-full flex-col bg-[#F7F8FA]">
-      <main className="scroll-area-touch flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-5">
+      <div className="pt-safe-top shrink-0 bg-[#F7F8FA]" />
+      <main className="scroll-area-touch flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-3">
         {oauthNotice && (
           <div
             className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-medium ${
@@ -639,7 +655,7 @@ export function UserProfileTab({
                   </a>
                 </div>
                 <p className="mt-2 text-[10px] leading-relaxed text-[#9CA3AF]">
-                  安卓手机：点击「复制订阅地址」，打开系统日历或 Google 日历 →「添加订阅日历」粘贴即可。
+                  iPhone 提醒必看：订阅后请打开「设置 → 日历 → 账户 → 已订阅的日历 → 懂事助手日程」，关闭「移除提醒」开关；若希望立刻生效不等待刷新，可直接点对话日程卡上的「加入手机日历」。安卓手机复制地址后在日历 App「添加订阅日历」粘贴即可。
                 </p>
               </div>
 

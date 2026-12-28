@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     smtp_from: str = ""
     smtp_to: str = ""
 
+    # Web Push (VAPID) 后台锁屏通知配置（留空时自动生成并持久化至 backend/data/vapid_keys.json）
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@assistance.mianba.vip"
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     model_config = SettingsConfigDict(

@@ -98,50 +98,73 @@ def _format_ics_utc(dt: datetime) -> str:
     return utc_dt.strftime("%Y%m%dT%H%M%SZ")
 
 
+def _append_vevent_lines(lines: list[str], ev: Event, now_stamp: str) -> None:
+    if ev.start_time is None or ev.status == "cancelled":
+        return
+    end_dt = ev.end_time or (ev.start_time + timedelta(minutes=ev.estimated_minutes or 60))
+    desc_parts = [f"权威度: {ev.authority_level}", f"状态: {ev.status}", f"版本: v{ev.version}"]
+    if ev.notes:
+        desc_parts.append(f"备注: {ev.notes}")
+
+    lines.extend(
+        [
+            "BEGIN:VEVENT",
+            f"UID:{ev.id}@dongshi-assistant.app",
+            f"DTSTAMP:{now_stamp}",
+            f"SEQUENCE:{int(ev.version or 1)}",
+            "STATUS:CONFIRMED",
+            f"DTSTART:{_format_ics_utc(ev.start_time)}",
+            f"DTEND:{_format_ics_utc(end_dt)}",
+            f"SUMMARY:{_ics_escape(ev.title)}",
+            f"DESCRIPTION:{_ics_escape(' | '.join(desc_parts))}",
+        ]
+    )
+    if ev.location:
+        lines.append(f"LOCATION:{_ics_escape(ev.location)}")
+    lines.extend(
+        [
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{_ics_escape(f'提前10分钟提醒：{ev.title}')}",
+            "TRIGGER:-PT10M",
+            "END:VALARM",
+            "END:VEVENT",
+        ]
+    )
+
+
 def build_ics_feed(events: list[Event], calendar_name: str = "懂事助手日程") -> str:
-    """生成标准 RFC 5545 iCalendar 订阅流，每条日程自动附带提前 10 分钟 VALARM 提醒。"""
+    """生成标准 RFC 5545/7986 iCalendar 订阅流，含 5 分钟刷新建议与提前 10 分钟 VALARM 提醒。"""
     now_stamp = _format_ics_utc(datetime.now(UTC))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//AI Chief of Staff//Personal Agent V3//CN",
+        "PRODID:-//Dongshi Assistant//Personal Agent//CN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
+        f"NAME:{_ics_escape(calendar_name)}",
         f"X-WR-CALNAME:{_ics_escape(calendar_name)}",
         "X-WR-TIMEZONE:Asia/Shanghai",
+        "REFRESH-INTERVAL;VALUE=DURATION:PT5M",
+        "X-PUBLISHED-TTL:PT5M",
     ]
-
     for ev in events:
-        if ev.start_time is None or ev.status == "cancelled":
-            continue
-        end_dt = ev.end_time or (ev.start_time + timedelta(minutes=ev.estimated_minutes or 60))
-        desc_parts = [f"权威度: {ev.authority_level}", f"状态: {ev.status}", f"版本: v{ev.version}"]
-        if ev.notes:
-            desc_parts.append(f"备注: {ev.notes}")
+        _append_vevent_lines(lines, ev, now_stamp)
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
 
-        lines.extend(
-            [
-                "BEGIN:VEVENT",
-                f"UID:{ev.id}@ai-chief-of-staff.local",
-                f"DTSTAMP:{now_stamp}",
-                f"DTSTART:{_format_ics_utc(ev.start_time)}",
-                f"DTEND:{_format_ics_utc(end_dt)}",
-                f"SUMMARY:{_ics_escape(ev.title)}",
-                f"DESCRIPTION:{_ics_escape(' | '.join(desc_parts))}",
-            ]
-        )
-        if ev.location:
-            lines.append(f"LOCATION:{_ics_escape(ev.location)}")
-        lines.extend(
-            [
-                "BEGIN:VALARM",
-                "ACTION:DISPLAY",
-                f"DESCRIPTION:{_ics_escape(f'提前10分钟提醒：{ev.title}')}",
-                "TRIGGER:-PT10M",
-                "END:VALARM",
-                "END:VEVENT",
-            ]
-        )
 
+def build_single_event_ics(event: Event) -> str:
+    """生成单条日程的 .ics 文件，手机端点击即可立即写入原生系统日历并激活提前 10 分钟闹钟。"""
+    now_stamp = _format_ics_utc(datetime.now(UTC))
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Dongshi Assistant//Personal Agent//CN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-TIMEZONE:Asia/Shanghai",
+    ]
+    _append_vevent_lines(lines, event, now_stamp)
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"

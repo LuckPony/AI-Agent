@@ -981,7 +981,7 @@ async def device_probe_node(state: AgentState) -> AgentState:
             probe_payload = {
                 "mode": "unconfigured",
                 "message": (
-                    "你还没有在线的电脑客户端。请在电脑上打开「AI 首席幕僚桌面端（chief-agent.exe）」，"
+                    "你还没有在线的电脑客户端。请在电脑上打开「懂事助手桌面端（chief-agent.exe）」，"
                     "完成一键绑定并授权文件夹后即可远程查状态、开向日葵或整理文件。"
                 ),
             }

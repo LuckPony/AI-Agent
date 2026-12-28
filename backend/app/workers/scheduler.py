@@ -26,14 +26,15 @@ _RESEARCH_SIGNAL_RE = re.compile(r"(GPU|gpu|实验|训练|loss|模型|跑代码)
 
 
 async def scan_upcoming_reminders() -> int:
-    """每分钟扫描未来 10 分钟内即将开始的日程并触发多通道提醒（科研事件顺手附带只读巡检摘要）。"""
+    """每分钟扫描即将开始（含 2 分钟容错窗口）的日程并触发多通道提醒（含后台 Web Push）。"""
     now = get_now()
+    window_start = now - timedelta(minutes=2)
     window_end = now + timedelta(minutes=11)
     sent_count = 0
 
     async with AsyncSessionLocal() as session:
         repo = EventRepository(session)
-        due_events = await repo.list_upcoming_for_reminder(now, window_end)
+        due_events = await repo.list_upcoming_for_reminder(window_start, window_end)
         for ev in due_events:
             time_str = (
                 ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""

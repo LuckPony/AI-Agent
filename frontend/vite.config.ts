@@ -29,20 +29,20 @@ export default defineConfig({
     react(),
     emitVersionJsonPlugin(APP_BUILD_ID),
     VitePWA({
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
       registerType: "prompt",
-      includeAssets: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"],
-      workbox: {
-        navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
-        cleanupOutdatedCaches: true,
-        clientsClaim: true,
-        skipWaiting: false,
+      includeAssets: ["favicon.png", "icon-192.png", "icon-512.png", "apple-touch-icon.png"],
+      injectManifest: {
+        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
       },
       manifest: {
         name: "懂事助手",
         short_name: "懂事助手",
         description: "懂事助手 · 你的跨设备日程与个人智能助手",
-        theme_color: "#1e1b4b",
-        background_color: "#0f172a",
+        theme_color: "#ffffff",
+        background_color: "#f8fafc",
         display: "standalone",
         start_url: "/",
         icons: [
@@ -57,12 +57,6 @@ export default defineConfig({
             sizes: "512x512",
             type: "image/png",
             purpose: "any maskable",
-          },
-          {
-            src: "icon.svg",
-            sizes: "any",
-            type: "image/svg+xml",
-            purpose: "any",
           },
         ],
       },

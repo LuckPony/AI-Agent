@@ -6,15 +6,25 @@ html,
 body,
 #root {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
-  height: 100dvh;
   margin: 0;
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
+}
+
+.pt-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe-nav {
+  padding-bottom: max(0.3rem, calc(env(safe-area-inset-bottom, 0px) * 0.55));
 }
 
 .scroll-area-touch {

@@ -21,6 +21,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
+import { buildSingleEventIcsUrl } from "../../api/config";
 import { AnalyticsReportCard } from "../../components/AnalyticsReportCard";
 import { BriefingCard } from "../../components/BriefingCard";
 import { DeviceProbeCard } from "../../components/DeviceProbeCard";
@@ -167,6 +168,7 @@ interface UserChatTabProps {
   onApplyPlanA: (msgId: string, proposal: CapacityTradeoffProposal) => void;
   onLaunchSunlogin: () => void;
   onSwitchToWeekly: () => void;
+  icsToken?: string;
 }
 
 export function UserChatTab({
@@ -192,6 +194,7 @@ export function UserChatTab({
   onApplyPlanA,
   onLaunchSunlogin,
   onSwitchToWeekly,
+  icsToken = "",
 }: UserChatTabProps) {
   const [inputText, setInputText] = useState("");
   const [voiceInputMode, setVoiceInputMode] = useState(false);
@@ -285,51 +288,55 @@ export function UserChatTab({
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden overscroll-none bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F3F5F9]">
-      {/* 高级磨砂玻璃顶栏 */}
-      <header className="flex shrink-0 touch-none select-none items-center justify-between border-b border-slate-200/70 bg-white/85 px-4 py-3 backdrop-blur-xl">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white shadow-sm shadow-blue-500/25">
-            <Sparkles className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-[15px] font-bold tracking-tight text-[#0F172A]">懂事助手</h1>
-              <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
-                PRO
-              </span>
+      {/* 高级磨砂玻璃顶栏（自动避开 iOS 灵动岛与状态栏） */}
+      <header className="pt-safe-top shrink-0 touch-none select-none border-b border-slate-200/70 bg-white/92 backdrop-blur-xl">
+        <div className="flex items-center justify-between px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/icon-192.png"
+              alt="懂事助手"
+              className="h-8 w-8 rounded-xl object-cover shadow-sm ring-1 ring-slate-200/60"
+            />
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-[15px] font-bold tracking-tight text-[#0F172A]">懂事助手</h1>
+                <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0D9488]">
+                  PRO
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] text-[#64748B]">
+                <span className="relative flex h-1.5 w-1.5">
+                  {notifConnected && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
+                      notifConnected ? "bg-[#10B981]" : "bg-amber-400"
+                    }`}
+                  />
+                </span>
+                <span>{notifConnected ? "实时守护在线 · 支持日程、电脑与闲聊" : "正在建立实时连接..."}</span>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] text-[#64748B]">
-              <span className="relative flex h-1.5 w-1.5">
-                {notifConnected && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                )}
-                <span
-                  className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
-                    notifConnected ? "bg-[#10B981]" : "bg-amber-400"
-                  }`}
-                />
-              </span>
-              <span>{notifConnected ? "实时守护在线 · 支持日程、电脑与闲聊" : "正在建立实时连接..."}</span>
-            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowPwaGuide(true)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
-            title="帮助：如何添加到手机桌面"
-          >
-            <HelpCircle className="h-4.5 w-4.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenRollover}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-blue-200 hover:bg-blue-50/50 hover:text-[#2563EB] active:scale-95"
-            title="查看今日未完成提醒"
-          >
-            <Bell className="h-4.5 w-4.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPwaGuide(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-teal-200 hover:bg-teal-50/50 hover:text-[#0D9488] active:scale-95"
+              title="帮助：如何添加到手机桌面"
+            >
+              <HelpCircle className="h-4.5 w-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenRollover}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/90 text-[#1E293B] shadow-sm transition hover:border-teal-200 hover:bg-teal-50/50 hover:text-[#0D9488] active:scale-95"
+              title="查看今日未完成提醒"
+            >
+              <Bell className="h-4.5 w-4.5" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -699,34 +706,45 @@ export function UserChatTab({
                   )}
                 </div>
 
-                {/* 轻量蓝色日历同步回执卡 */}
+                {/* 轻量蓝色日历同步回执卡（附带一键写入手机原生系统日历按钮） */}
                 {msg.eventCreated && (
-                  <button
-                    type="button"
-                    onClick={onSwitchToWeekly}
-                    className="flex w-full items-start gap-2.5 rounded-2xl border border-blue-100 bg-blue-50/80 px-3.5 py-3 text-left transition hover:bg-blue-50"
-                  >
-                    <CalendarCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-[#111827]">
-                        {msg.eventCreated.title}
-                      </div>
-                      {msg.eventCreated.start_time && (
-                        <div className="mt-0.5 flex items-center gap-1 text-xs text-[#6B7280]">
-                          <Clock className="h-3 w-3" />
-                          <span>
-                            {formatShortTime(msg.eventCreated.start_time)}
-                            {msg.eventCreated.end_time
-                              ? ` - ${formatShortTime(msg.eventCreated.end_time).slice(-5)}`
-                              : ""}
-                          </span>
+                  <div className="rounded-2xl border border-blue-100 bg-blue-50/80 px-3.5 py-3">
+                    <button
+                      type="button"
+                      onClick={onSwitchToWeekly}
+                      className="flex w-full items-start gap-2.5 text-left"
+                    >
+                      <CalendarCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold text-[#111827]">
+                          {msg.eventCreated.title}
                         </div>
-                      )}
-                      <div className="mt-1 text-[11px] text-[#6B7280]">
-                        已同步手机日历 · 提前 10 分钟提醒
+                        {msg.eventCreated.start_time && (
+                          <div className="mt-0.5 flex items-center gap-1 text-xs text-[#6B7280]">
+                            <Clock className="h-3 w-3" />
+                            <span>
+                              {formatShortTime(msg.eventCreated.start_time)}
+                              {msg.eventCreated.end_time
+                                ? ` - ${formatShortTime(msg.eventCreated.end_time).slice(-5)}`
+                                : ""}
+                            </span>
+                          </div>
+                        )}
                       </div>
+                    </button>
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-blue-100/90 pt-2">
+                      <span className="text-[11px] text-[#6B7280]">提前 10 分钟提醒</span>
+                      {icsToken && msg.eventCreated.start_time && (
+                        <a
+                          href={buildSingleEventIcsUrl(msg.eventCreated.id, icsToken)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2563EB] shadow-sm ring-1 ring-blue-200/80 transition hover:bg-blue-600 hover:text-white"
+                        >
+                          <CalendarDays className="h-3 w-3" />
+                          <span>加入手机日历</span>
+                        </a>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 )}
               </div>
             </div>

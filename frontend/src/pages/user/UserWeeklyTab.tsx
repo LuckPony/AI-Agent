@@ -187,8 +187,9 @@ export function UserWeeklyTab({
 
   return (
     <div className="flex h-full flex-col bg-[#F7F8FA]">
-      {/* 顶栏 */}
-      <header className="shrink-0 border-b border-[#E5E7EB]/80 bg-white px-5 pb-3 pt-4">
+      {/* 顶栏（自动避开 iOS 灵动岛与状态栏） */}
+      <header className="pt-safe-top shrink-0 border-b border-[#E5E7EB]/80 bg-white">
+        <div className="px-5 pb-3 pt-3.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1">
             <button
@@ -310,6 +311,7 @@ export function UserWeeklyTab({
             })}
           </div>
         )}
+        </div>
       </header>
 
       {/* 主体内容区 */}

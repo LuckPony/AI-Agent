@@ -24,6 +24,8 @@ import {
 import { DesktopUpdateModal } from "../components/DesktopUpdateModal";
 import { LoginView } from "../components/LoginView";
 import { ReflectionModal } from "../components/ReflectionModal";
+import { extractIcsToken } from "../api/config";
+import { ensureWebPushSubscribed } from "../lib/webPush";
 import { useAppStore } from "../store/useAppStore";
 import type {
   ApprovalDecision,
@@ -332,45 +334,65 @@ export function UserAppShell() {
 
   useEffect(() => {
     if (!token) return;
-    const controller = new AbortController();
-    subscribeNotifications(controller.signal, setNotifConnected, (notif) => {
-      if (notif.event_type === "rollover" && notif.payload) {
-        addMessage({
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: `今日尚有未完成事项：\n${notif.body}`,
-          rolloverCard: notif.payload as unknown as RolloverPayload,
-        });
-        void dispatchBrowserNotification(notif.title || "晚间待办结转提醒", notif.body);
-      } else if (notif.event_type === "briefing" && notif.payload) {
-        addMessage({
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: notif.title,
-          briefingCard: notif.payload as unknown as BriefingCardPayload,
-        });
-        void dispatchBrowserNotification(notif.title, notif.body);
-      } else if (notif.event_type === "voice_transcribed" && notif.payload) {
-        const jobId = String(notif.payload.job_id ?? "");
-        const status = String(notif.payload.status ?? "");
-        const transcript = String(notif.payload.transcript ?? "").trim();
-        const errorMessage = String(notif.payload.error_message ?? notif.body ?? "");
-        if (jobId) applyVoiceTranscriptRef.current(jobId, status, transcript, errorMessage);
-      } else {
-        const attachedProbe = notif.payload?.device_probe as DeviceProbePayload | undefined;
-        addMessage({
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: `${notif.title}\n${notif.body}`,
-          deviceProbe: attachedProbe ?? null,
-        });
-        void dispatchBrowserNotification(notif.title, notif.body);
+    let controller = new AbortController();
+
+    const startStream = () => {
+      controller.abort();
+      controller = new AbortController();
+      void subscribeNotifications(controller.signal, setNotifConnected, (notif) => {
+        if (notif.event_type === "rollover" && notif.payload) {
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: `今日尚有未完成事项：\n${notif.body}`,
+            rolloverCard: notif.payload as unknown as RolloverPayload,
+          });
+          void dispatchBrowserNotification(notif.title || "晚间待办结转提醒", notif.body);
+        } else if (notif.event_type === "briefing" && notif.payload) {
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: notif.title,
+            briefingCard: notif.payload as unknown as BriefingCardPayload,
+          });
+          void dispatchBrowserNotification(notif.title, notif.body);
+        } else if (notif.event_type === "voice_transcribed" && notif.payload) {
+          const jobId = String(notif.payload.job_id ?? "");
+          const status = String(notif.payload.status ?? "");
+          const transcript = String(notif.payload.transcript ?? "").trim();
+          const errorMessage = String(notif.payload.error_message ?? notif.body ?? "");
+          if (jobId) applyVoiceTranscriptRef.current(jobId, status, transcript, errorMessage);
+        } else {
+          const attachedProbe = notif.payload?.device_probe as DeviceProbePayload | undefined;
+          addMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: `${notif.title}\n${notif.body}`,
+            deviceProbe: attachedProbe ?? null,
+          });
+          void dispatchBrowserNotification(notif.title, notif.body);
+        }
+        queryClient.invalidateQueries({ queryKey: ["events"] });
+        queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
+        queryClient.invalidateQueries({ queryKey: ["monthly-calendar"] });
+      });
+    };
+
+    startStream();
+    void ensureWebPushSubscribed();
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        startStream();
+        void ensureWebPushSubscribed();
       }
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
-      queryClient.invalidateQueries({ queryKey: ["monthly-calendar"] });
-    });
-    return () => controller.abort();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      controller.abort();
+    };
   }, [token, setNotifConnected, addMessage, queryClient]);
 
   if (!token) {
@@ -798,6 +820,7 @@ export function UserAppShell() {
               onApplyPlanA={handleApplyChatPlanA}
               onLaunchSunlogin={handleLaunchSunlogin}
               onSwitchToWeekly={() => setActiveTab("weekly")}
+              icsToken={extractIcsToken(profile?.ics_path)}
             />
           )}
 
@@ -859,8 +882,8 @@ export function UserAppShell() {
           )}
         </div>
 
-        {/* 毛玻璃固定四键底栏 */}
-        <nav className="grid shrink-0 touch-none select-none grid-cols-4 border-t border-[#E5E7EB]/80 bg-white/90 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-md">
+        {/* 毛玻璃低位贴边四键底栏（贴合 iOS Home Indicator） */}
+        <nav className="pb-safe-nav grid shrink-0 touch-none select-none grid-cols-4 border-t border-slate-200/75 bg-white/88 px-2 pt-1.5 backdrop-blur-xl">
           {navItems.map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
             return (
@@ -868,11 +891,17 @@ export function UserAppShell() {
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                className={`flex flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-medium transition ${
-                  active ? "text-[#2563EB]" : "text-[#6B7280] hover:text-[#111827]"
+                className={`flex flex-col items-center gap-0.5 rounded-xl py-0.5 text-[10px] font-medium transition ${
+                  active ? "text-[#0F766E]" : "text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? "stroke-[2.3]" : "stroke-[1.7]"}`} />
+                <span
+                  className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
+                    active ? "bg-teal-50 text-[#0D9488]" : "bg-transparent"
+                  }`}
+                >
+                  <Icon className={`h-[19px] w-[19px] ${active ? "stroke-[2.2]" : "stroke-[1.7]"}`} />
+                </span>
                 <span>{label}</span>
               </button>
             );

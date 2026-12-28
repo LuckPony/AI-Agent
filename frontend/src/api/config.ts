@@ -29,3 +29,19 @@ export function buildWebcalUrl(icsPath: string): string {
   const fullHttpUrl = buildPublicApiUrl(icsPath);
   return fullHttpUrl.replace(/^https?:\/\//i, "webcal://");
 }
+
+/** 从 profile.ics_path 中提取用户的专属日历 token */
+export function extractIcsToken(icsPath: string | null | undefined): string {
+  if (!icsPath) return "";
+  try {
+    const u = new URL(icsPath, window.location.origin);
+    return u.searchParams.get("token") || "";
+  } catch {
+    return "";
+  }
+}
+
+/** 构造单条日程的即时导入 .ics 链接（点击即写入手机系统日历并激活 10 分钟原生闹钟） */
+export function buildSingleEventIcsUrl(eventId: string, token: string): string {
+  return buildPublicApiUrl(`/api/calendar/event/${encodeURIComponent(eventId)}.ics?token=${encodeURIComponent(token)}`);
+}
