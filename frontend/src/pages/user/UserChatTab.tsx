@@ -46,7 +46,9 @@ interface QuickChipItem {
 
 const QUICK_CHIPS: QuickChipItem[] = [
   { label: "今日安排", prompt: "今日安排", icon: "calendar" },
+  { label: "电脑截屏", prompt: "帮我截个图看看电脑屏幕", icon: "cpu" },
   { label: "查电脑状态", prompt: "帮我查一下我的电脑状态", icon: "cpu" },
+  { label: "读剪贴板", prompt: "帮我看看电脑剪贴板里有什么", icon: "check" },
   { label: "未完成事项", prompt: "我还有哪些未完成的任务？", icon: "check" },
   { label: "生成周报", prompt: "帮我生成本周周报", icon: "report" },
   { label: "GitHub 提交", prompt: "我今天 GitHub commit 了多少次？", icon: "git" },

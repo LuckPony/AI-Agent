@@ -245,14 +245,19 @@ export interface BriefingCardPayload {
 }
 
 export interface DeviceProbePayload {
-  gpu_summary: string;
-  active_processes: string[];
+  mode?: string;
+  tool?: string;
+  device_name?: string;
+  message?: string;
+  transfer?: Record<string, unknown>;
+  gpu_summary?: string;
+  active_processes?: string[];
   log_alias?: string | null;
   log_tail?: string;
   has_error?: boolean;
   error_summary?: string;
   registered_log_aliases?: string[];
-  checked_at: string;
+  checked_at?: string;
   mcp_calls?: McpCallRecord[];
 }
 

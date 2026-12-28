@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -13,6 +16,7 @@ from typing import Any
 
 import httpx
 import psutil
+from PIL import Image, ImageGrab
 
 from chief_agent import __version__
 from chief_agent.config import AgentConfig, get_app_data_dir, get_host_metadata
@@ -35,8 +39,17 @@ ALL_CAPABILITIES = [
     "write_file",
     "move_file",
     "trash_file",
+    "capture_screenshot",
+    "send_file_to_phone",
+    "get_clipboard",
+    "set_clipboard",
     "self_update",
 ]
+
+MAX_TRANSFER_FILE_BYTES = 10 * 1024 * 1024  # 10 MB max per phone transfer
+MAX_CLIPBOARD_READ_CHARS = 8000
+MAX_CLIPBOARD_WRITE_CHARS = 4000
+_SUBPROCESS_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 ALLOWED_LAUNCH_APPS = {"sunlogin", "vscode", "explorer"}
 
@@ -336,6 +349,41 @@ def execute_tool(
         if tool == "trash_file":
             data = _tool_trash_file(args, cfg, notify=notify)
             append_audit(tool, args, ok=True, detail=data.get("trashed_to", ""))
+            return True, data, None
+
+        if tool == "capture_screenshot":
+            data = _tool_capture_screenshot(args, notify=notify)
+            append_audit(
+                tool,
+                args,
+                ok=True,
+                detail=f"{data.get('width')}x{data.get('height')} ({data.get('size_bytes')}B)",
+            )
+            return True, data, None
+
+        if tool == "send_file_to_phone":
+            data = _tool_send_file_to_phone(args, cfg, notify=notify)
+            append_audit(
+                tool,
+                args,
+                ok=True,
+                detail=f"{data.get('filename')} ({data.get('size_bytes')}B)",
+            )
+            return True, data, None
+
+        if tool == "get_clipboard":
+            data = _tool_get_clipboard(notify=notify)
+            append_audit(tool, {}, ok=True, detail=f"length={data.get('length', 0)}")
+            return True, data, None
+
+        if tool == "set_clipboard":
+            data = _tool_set_clipboard(args, notify=notify)
+            append_audit(
+                tool,
+                {"length": data.get("length", 0)},
+                ok=True,
+                detail=f"written={data.get('length', 0)}",
+            )
             return True, data, None
 
         if tool == "self_update":
@@ -658,6 +706,183 @@ def _tool_trash_file(
     if notify:
         notify("懂事助手 · 已移入回收区", f"已将 {target.name} 安全移至 .chief_trash（可随时恢复）")
     return {"original_path": str(target), "trashed_to": str(trashed)}
+
+
+def _tool_capture_screenshot(
+    args: dict[str, Any],
+    *,
+    notify: NotifyCallback | None = None,
+) -> dict[str, Any]:
+    """纯只读内存截屏（不落盘 PC），自动压缩为 JPEG 供手机临时查看。"""
+    max_width = max(640, min(int(args.get("max_width") or 1440), 1920))
+    quality = max(50, min(int(args.get("quality") or 78), 90))
+    img = ImageGrab.grab(all_screens=bool(args.get("all_screens", False)))
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if img.width > max_width:
+        ratio = max_width / float(img.width)
+        new_h = max(1, int(round(img.height * ratio)))
+        img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality, optimize=True)
+    raw = buf.getvalue()
+    if notify:
+        notify("懂事助手 · 远程截屏", "已响应手机请求截取当前屏幕（仅临时预览，不长期留存）。")
+    return {
+        "mime_type": "image/jpeg",
+        "width": img.width,
+        "height": img.height,
+        "size_bytes": len(raw),
+        "image_base64": base64.b64encode(raw).decode("ascii"),
+        "captured_at": datetime.now(CST).isoformat(timespec="seconds"),
+    }
+
+
+def _find_matching_file_in_allowed_dirs(query: str, allowed_dirs: list[str]) -> Path:
+    needle = query.strip()
+    if not needle:
+        raise ValueError("请告诉我要发送的文件名或关键词。")
+    try:
+        exact, _ = resolve_allowed_path(needle, allowed_dirs, must_exist=True)
+        if exact.is_file():
+            return exact
+    except (FileNotFoundError, SandboxPolicyError):
+        pass
+
+    lower_q = needle.lower()
+    tokens = [t for t in lower_q.split() if t]
+    candidates: list[Path] = []
+    for root_str in allowed_dirs:
+        root = Path(root_str).expanduser().resolve(strict=False)
+        if not root.exists():
+            continue
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            if any(part.lower() == TRASH_DIR_NAME.lower() for part in p.parts):
+                continue
+            name_low = p.name.lower()
+            if not all(tok in name_low for tok in tokens):
+                continue
+            try:
+                resolved = p.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root):
+                continue
+            candidates.append(resolved)
+            if len(candidates) >= 200:
+                break
+
+    if not candidates:
+        raise FileNotFoundError(
+            f"在已授权目录中未找到匹配「{needle}」的文件（请确认该目录已在托盘中授权）。"
+        )
+    candidates.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def _tool_send_file_to_phone(
+    args: dict[str, Any],
+    cfg: AgentConfig,
+    *,
+    notify: NotifyCallback | None = None,
+) -> dict[str, Any]:
+    """只读读取沙箱授权目录内的文件并回传给手机生成 15 分钟临时下载链接（上限 10 MB）。"""
+    raw_target = str(
+        args.get("path_or_query") or args.get("path") or args.get("filename") or ""
+    ).strip()
+    target = _find_matching_file_in_allowed_dirs(raw_target, cfg.allowed_dirs)
+    size_bytes = target.stat().st_size
+    if size_bytes > MAX_TRANSFER_FILE_BYTES:
+        mb = round(size_bytes / (1024 * 1024), 1)
+        raise ValueError(f"文件「{target.name}」大小为 {mb} MB，超过单次安全回传上限（10 MB）。")
+
+    raw = target.read_bytes()
+    mime_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    if notify:
+        notify("懂事助手 · 跨端文件回传", f"正在将「{target.name}」安全发送到你的手机。")
+    return {
+        "filename": target.name,
+        "path": str(target),
+        "mime_type": mime_type,
+        "size_bytes": len(raw),
+        "content_base64": base64.b64encode(raw).decode("ascii"),
+        "sent_at": datetime.now(CST).isoformat(timespec="seconds"),
+    }
+
+
+def _tool_get_clipboard(*, notify: NotifyCallback | None = None) -> dict[str, Any]:
+    """读取本机当前文本剪贴板（纯只读）。"""
+    if os.name == "nt":
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ],
+            capture_output=True,
+            timeout=8,
+            creationflags=_SUBPROCESS_NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("未能读取电脑剪贴板，请确认当前有文本内容。")
+        text = proc.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    else:
+        raise RuntimeError("当前系统暂不支持读取剪贴板。")
+
+    truncated = len(text) > MAX_CLIPBOARD_READ_CHARS
+    if truncated:
+        text = text[:MAX_CLIPBOARD_READ_CHARS]
+    if notify:
+        notify("懂事助手 · 读取剪贴板", "已把电脑当前剪贴板内容发到你的手机。")
+    return {
+        "text": text,
+        "length": len(text),
+        "truncated": truncated,
+        "read_at": datetime.now(CST).isoformat(timespec="seconds"),
+    }
+
+
+def _tool_set_clipboard(
+    args: dict[str, Any],
+    *,
+    notify: NotifyCallback | None = None,
+) -> dict[str, Any]:
+    """将手机发来的文本安全写入电脑剪贴板（经 stdin 传入，彻底杜绝命令注入）。"""
+    text = str(args.get("text") or "")
+    if not text:
+        raise ValueError("剪贴板写入内容不能为空。")
+    if len(text) > MAX_CLIPBOARD_WRITE_CHARS:
+        raise ValueError(f"写入剪贴板内容过长（上限 {MAX_CLIPBOARD_WRITE_CHARS} 字）。")
+
+    if os.name == "nt":
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
+            ],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=8,
+            creationflags=_SUBPROCESS_NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("写入电脑剪贴板失败。")
+    else:
+        raise RuntimeError("当前系统暂不支持写入剪贴板。")
+
+    if notify:
+        notify("懂事助手 · 剪贴板已更新", f"已从手机同步 {len(text)} 字到电脑剪贴板。")
+    return {
+        "length": len(text),
+        "preview": text[:120],
+        "updated_at": datetime.now(CST).isoformat(timespec="seconds"),
+    }
 
 
 def _tool_self_update(

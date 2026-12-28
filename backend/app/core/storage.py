@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -37,7 +37,17 @@ class StorageService(Protocol):
         content_type: str,
     ) -> str: ...
     async def download_bytes(self, object_key: str) -> bytes: ...
-    async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str: ...
+    async def presign_get_url(
+        self,
+        object_key: str,
+        expires_seconds: int = 3600,
+        response_headers: dict[str, str | list[str] | tuple[str]] | None = None,
+    ) -> str: ...
+    async def cleanup_expired_objects(
+        self,
+        prefixes: tuple[str, ...],
+        max_age_seconds: int = 1800,
+    ) -> int: ...
     async def check_health(self) -> bool: ...
 
 
@@ -140,15 +150,52 @@ class MinIOStorageService:
     async def download_bytes(self, object_key: str) -> bytes:
         return await asyncio.to_thread(self._download_sync, object_key)
 
-    def _presign_sync(self, object_key: str, expires_seconds: int) -> str:
+    def _presign_sync(
+        self,
+        object_key: str,
+        expires_seconds: int,
+        response_headers: dict[str, str | list[str] | tuple[str]] | None = None,
+    ) -> str:
         return self._presign_client.presigned_get_object(
             bucket_name=self._bucket,
             object_name=object_key,
             expires=timedelta(seconds=expires_seconds),
+            response_headers=response_headers,
         )
 
-    async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str:
-        return await asyncio.to_thread(self._presign_sync, object_key, expires_seconds)
+    async def presign_get_url(
+        self,
+        object_key: str,
+        expires_seconds: int = 3600,
+        response_headers: dict[str, str | list[str] | tuple[str]] | None = None,
+    ) -> str:
+        return await asyncio.to_thread(
+            self._presign_sync, object_key, expires_seconds, response_headers
+        )
+
+    def _cleanup_expired_sync(self, prefixes: tuple[str, ...], max_age_seconds: int) -> int:
+        if not self._client.bucket_exists(self._bucket):
+            return 0
+        cutoff = datetime.now(UTC) - timedelta(seconds=max_age_seconds)
+        removed = 0
+        for prefix in prefixes:
+            for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True):
+                last_mod = getattr(obj, "last_modified", None)
+                if last_mod is None:
+                    continue
+                if last_mod.tzinfo is None:
+                    last_mod = last_mod.replace(tzinfo=UTC)
+                if last_mod < cutoff:
+                    self._client.remove_object(self._bucket, obj.object_name)
+                    removed += 1
+        return removed
+
+    async def cleanup_expired_objects(
+        self,
+        prefixes: tuple[str, ...],
+        max_age_seconds: int = 1800,
+    ) -> int:
+        return await asyncio.to_thread(self._cleanup_expired_sync, prefixes, max_age_seconds)
 
     def _health_sync(self) -> bool:
         self._client.bucket_exists(self._bucket)

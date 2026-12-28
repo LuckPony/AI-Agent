@@ -924,6 +924,23 @@ async def device_probe_node(state: AgentState) -> AgentState:
                 action_result = res
                 if res.get("tool") == "get_system_status" and res.get("ok"):
                     probe_payload = {"mode": "probe", **(res.get("data") or {})}
+                elif (
+                    res.get("tool")
+                    in {
+                        "capture_screenshot",
+                        "send_file_to_phone",
+                        "get_clipboard",
+                        "set_clipboard",
+                    }
+                    and res.get("ok")
+                ):
+                    probe_payload = {
+                        "mode": "transfer",
+                        "tool": res.get("tool"),
+                        "device_name": res.get("device_name"),
+                        "message": format_device_action_reply(res),
+                        "transfer": dict(res.get("data") or {}),
+                    }
                 else:
                     probe_payload = {
                         "mode": "device_action",
@@ -1855,7 +1872,14 @@ async def reply_node(state: AgentState) -> AgentState:
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
-        if mode in {"unconfigured", "probe_failed", "launch", "launch_blocked", "device_action"}:
+        if mode in {
+            "unconfigured",
+            "probe_failed",
+            "launch",
+            "launch_blocked",
+            "device_action",
+            "transfer",
+        }:
             reply = str(probe.get("message") or "已完成操作检查。")
         elif state.get("device_action_result"):
             reply = format_device_action_reply(state["device_action_result"] or {})

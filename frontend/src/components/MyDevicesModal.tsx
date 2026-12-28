@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpCircle,
+  Camera,
   Check,
+  ClipboardCopy,
   Cpu,
   Download,
   FolderOpen,
@@ -10,6 +12,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Send,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -72,6 +75,9 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, DeviceActionFeedback>>({});
+  const [screenshotMap, setScreenshotMap] = useState<Record<string, string>>({});
+  const [clipInputDevId, setClipInputDevId] = useState<string | null>(null);
+  const [clipTextDraft, setClipTextDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
@@ -120,6 +126,102 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   }, [open, loadDevices]);
 
   if (!open) return null;
+
+  const handleCaptureScreenshot = async (dev: UserDeviceItem) => {
+    const key = `shot:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await callDeviceRpc(dev.id, "capture_screenshot", {}, 40);
+      const url = String(res.data?.image_url ?? "");
+      if (res.ok && url) {
+        setScreenshotMap((prev) => ({ ...prev, [dev.id]: url }));
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [dev.id]: {
+            ok: true,
+            text: `已获取实时截图（${res.data?.width || "?"}×${res.data?.height || "?"}，10 分钟临时预览）`,
+          },
+        }));
+      } else {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [dev.id]: { ok: false, text: res.error || "截屏失败，请确认桌面端已更新到最新版" },
+        }));
+      }
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "截屏失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleReadClipboard = async (dev: UserDeviceItem) => {
+    const key = `clipread:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await callDeviceRpc(dev.id, "get_clipboard", {}, 15);
+      if (res.ok) {
+        const text = String(res.data?.text ?? "");
+        if (text) {
+          await navigator.clipboard?.writeText(text).catch(() => {});
+        }
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [dev.id]: {
+            ok: true,
+            text: text
+              ? `剪贴板内容（已尝试复制到手机）：${text.slice(0, 180)}${text.length > 180 ? "..." : ""}`
+              : "电脑当前剪贴板为空或非纯文本。",
+          },
+        }));
+      } else {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [dev.id]: { ok: false, text: res.error || "读取剪贴板失败" },
+        }));
+      }
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "读取剪贴板失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSendClipboard = async (dev: UserDeviceItem) => {
+    const trimmed = clipTextDraft.trim();
+    if (!trimmed) return;
+    const key = `clipwrite:${dev.id}`;
+    setBusyKey(key);
+    try {
+      const res = await callDeviceRpc(dev.id, "set_clipboard", { text: trimmed }, 15);
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: {
+          ok: res.ok,
+          text: res.ok
+            ? `已同步 ${trimmed.length} 字到电脑剪贴板，在电脑按 Ctrl+V 即可粘贴。`
+            : res.error || "同步剪贴板失败",
+        },
+      }));
+      if (res.ok) {
+        setClipTextDraft("");
+        setClipInputDevId(null);
+      }
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [dev.id]: { ok: false, text: err instanceof Error ? err.message : "同步剪贴板失败" },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleStatusProbe = async (dev: UserDeviceItem) => {
     const key = `status:${dev.id}`;
@@ -475,6 +577,46 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
                     <button
                       type="button"
                       disabled={!dev.is_online || busyKey !== null}
+                      onClick={() => void handleCaptureScreenshot(dev)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      {busyKey === `shot:${dev.id}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-[#0D9488]" />
+                      ) : (
+                        <Camera className="h-3 w-3 text-[#0D9488]" />
+                      )}
+                      截屏
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!dev.is_online || busyKey !== null}
+                      onClick={() => void handleReadClipboard(dev)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      {busyKey === `clipread:${dev.id}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-amber-600" />
+                      ) : (
+                        <ClipboardCopy className="h-3 w-3 text-amber-600" />
+                      )}
+                      读剪贴板
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!dev.is_online || busyKey !== null}
+                      onClick={() =>
+                        setClipInputDevId((cur) => (cur === dev.id ? null : dev.id))
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      <Send className="h-3 w-3 text-indigo-600" />
+                      传剪贴板
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!dev.is_online || busyKey !== null}
                       onClick={() => void handleLaunchSunlogin(dev)}
                       className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] transition hover:bg-slate-50 disabled:opacity-45"
                     >
@@ -533,6 +675,37 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
                       </button>
                     )}
                   </div>
+
+                  {clipInputDevId === dev.id && (
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <input
+                        value={clipTextDraft}
+                        onChange={(e) => setClipTextDraft(e.target.value)}
+                        placeholder="输入或粘贴要同步到电脑剪贴板的文字..."
+                        className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-[#2563EB]"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyKey === `clipwrite:${dev.id}` || !clipTextDraft.trim()}
+                        onClick={() => void handleSendClipboard(dev)}
+                        className="shrink-0 rounded-xl bg-[#2563EB] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-45"
+                      >
+                        发送
+                      </button>
+                    </div>
+                  )}
+
+                  {screenshotMap[dev.id] && (
+                    <div className="mt-2.5 overflow-hidden rounded-xl border border-slate-200 bg-black">
+                      <a href={screenshotMap[dev.id]} target="_blank" rel="noreferrer">
+                        <img
+                          src={screenshotMap[dev.id]}
+                          alt="电脑实时截图"
+                          className="max-h-44 w-full object-contain"
+                        />
+                      </a>
+                    </div>
+                  )}
 
                   {fb && (
                     <div

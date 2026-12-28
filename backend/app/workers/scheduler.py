@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.notifier import notifier
+from app.core.storage import storage_service
 from app.repositories.event_repo import EventRepository
 from app.schemas.event import EventRead
 from app.services.briefing_service import generate_pre_meeting_briefing
@@ -195,6 +196,21 @@ async def trigger_nightly_rollover(owner_username: str | None = None) -> dict[st
     }
 
 
+async def cleanup_temp_device_transfers() -> int:
+    """定期清理跨设备临时截图与临时回传文件（超过 30 分钟自动销毁，绝不长期留存）。"""
+    try:
+        removed = await storage_service.cleanup_expired_objects(
+            prefixes=("tmp-screenshots/", "tmp-files/"),
+            max_age_seconds=1800,
+        )
+        if removed > 0:
+            logger.info("temp_device_transfers_cleaned", removed=removed)
+        return removed
+    except Exception as exc:
+        logger.warning("temp_device_transfers_cleanup_failed", error=str(exc))
+        return 0
+
+
 def start_scheduler() -> None:
     global _scheduler
     if not settings.enable_scheduler or _scheduler is not None:
@@ -224,6 +240,13 @@ def start_scheduler() -> None:
             timezone=tz,
         ),
         id="nightly_rollover",
+        replace_existing=True,
+        max_instances=1,
+    )
+    scheduler.add_job(
+        cleanup_temp_device_transfers,
+        trigger=IntervalTrigger(minutes=15),
+        id="cleanup_temp_device_transfers",
         replace_existing=True,
         max_instances=1,
     )

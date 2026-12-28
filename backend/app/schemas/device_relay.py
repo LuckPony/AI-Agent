@@ -19,6 +19,10 @@ class DeviceRpcToolEnum(StrEnum):
     WRITE_FILE = "write_file"
     MOVE_FILE = "move_file"
     TRASH_FILE = "trash_file"
+    CAPTURE_SCREENSHOT = "capture_screenshot"
+    SEND_FILE_TO_PHONE = "send_file_to_phone"
+    GET_CLIPBOARD = "get_clipboard"
+    SET_CLIPBOARD = "set_clipboard"
     SELF_UPDATE = "self_update"
 
 

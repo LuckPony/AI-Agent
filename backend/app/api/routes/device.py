@@ -46,6 +46,7 @@ from app.services.desktop_release_service import (
     get_latest_desktop_release,
     stream_and_cache_release_exe,
 )
+from app.services.device_agent_service import enrich_device_transfer_result
 from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
@@ -251,6 +252,7 @@ async def call_my_device_rpc(
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
 
+    res = await enrich_device_transfer_result(owner_username=current_user, res=res)
     return DeviceRpcResponse(
         device_id=UUID(str(res["device_id"])),
         device_name=str(res["device_name"]),

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
+import uuid
 from typing import Any
+from urllib.parse import quote
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
@@ -10,6 +14,7 @@ from pydantic import SecretStr
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.storage import storage_service
 from app.schemas.device_relay import DeviceRpcToolEnum
 from app.services.device_relay import device_relay
 
@@ -25,7 +30,10 @@ ALLOWED_LAUNCH_APPS = {"sunlogin", "vscode", "explorer"}
 
 _DEVICE_CONTROL_PATTERNS = re.compile(
     r"(?:(?:打开|启动|唤起|运行).{0,10}(?:向日葵|sunlogin|vscode|vs\s*code|资源管理器|文件夹|cmd|powershell|bash|shell|终端|命令行)"
-    r"|(?:电脑|主机|台式机|笔记本|本机|桌面|授权目录|授权文件夹).{0,14}(?:文件|目录|文件夹|日志|文档|内容|状态|显卡|内存|cpu|进程|新建|写入|修改|重命名|移动|整理|删除|移到回收|移入回收|读一下|看看|列出|查看)"
+    r"|(?:截屏|截图|看一眼.{0,6}屏幕|看看.{0,6}(?:电脑|桌面)?屏幕|电脑屏幕|屏幕截图|远程截屏)"
+    r"|(?:剪贴板|剪切板|复制到电脑|粘贴到电脑|发到电脑剪贴板|同步到电脑)"
+    r"|(?:把|将).{0,24}(?:发给我|传给我|发到手机|传到手机|发送到手机)"
+    r"|(?:电脑|主机|台式机|笔记本|本机|桌面|授权目录|授权文件夹).{0,14}(?:文件|目录|文件夹|日志|文档|内容|状态|显卡|内存|cpu|进程|新建|写入|修改|重命名|移动|整理|删除|移到回收|移入回收|读一下|看看|列出|查看|发给我|传给我)"
     r"|(?:列出|查看|看看|读一下|读取|打开|新建|写入|修改|重命名|移动|删除|移入回收|移到回收).{0,14}(?:电脑|主机|台式机|笔记本|授权目录|授权文件夹).{0,10}(?:文件|目录|文件夹|日志|文档)?"
     r"|(?:把|将).{0,24}(?:重命名|移动到|移到|移入回收|移到回收|删掉|删除))",
     re.IGNORECASE,
@@ -42,12 +50,16 @@ _FORBIDDEN_SHELL_RE = re.compile(
 
 _DEVICE_PLANNER_PROMPT = """你是跨设备个人电脑助手的指令规划器。
 根据用户的自然语言指令以及当前在线电脑的已授权目录，输出**严格的单个 JSON 对象**（禁止任何多余文字）：
-{"device_name": null, "tool": "get_system_status|tail_log|launch_app|list_dir|read_file|write_file|move_file|trash_file|blocked", "args": {}, "summary": "面向用户的简短中文操作描述"}
+{"device_name": null, "tool": "get_system_status|tail_log|launch_app|list_dir|read_file|write_file|move_file|trash_file|capture_screenshot|send_file_to_phone|get_clipboard|set_clipboard|blocked", "args": {}, "summary": "面向用户的简短中文操作描述"}
 
 可用工具与参数规范：
 - get_system_status: {}（查显卡/CPU/内存/硬盘/活跃进程）
 - tail_log: {"path_or_alias": "日志文件名或路径", "tail_lines": 40}
 - launch_app: {"app": "sunlogin|vscode|explorer", "reason": "简短原因"}（严禁其它应用或 Shell）
+- capture_screenshot: {}（截取对端电脑当前屏幕画面，纯只读，临时查看不长期留存）
+- send_file_to_phone: {"path_or_query": "文件名、关键词或授权目录内路径"}（把电脑文件发到手机临时下载，上限 10MB）
+- get_clipboard: {}（读取电脑当前剪贴板文本）
+- set_clipboard: {"text": "要写入电脑剪贴板的文本"}（把手机提供的文字/链接同步到电脑剪贴板）
 - list_dir: {"path": ""}（path 留空表示列已授权根目录，或填相对/绝对子目录）
 - read_file: {"path": "文件路径", "max_chars": 6000}
 - write_file: {"path": "文件路径", "content": "写入文本内容", "mode": "overwrite|append"}
@@ -122,6 +134,60 @@ def _deterministic_fast_plan(user_text: str) -> dict[str, Any] | None:
             "requires_approval": False,
             "summary": "查看电脑 GPU、CPU、内存与运行中的进程状态",
         }
+
+    if re.search(
+        r"(?:截屏|截图|看一眼.{0,6}屏幕|看看.{0,6}(?:电脑|桌面)?屏幕|电脑屏幕|远程截屏)",
+        text,
+    ):
+        return {
+            "blocked": False,
+            "tool": DeviceRpcToolEnum.CAPTURE_SCREENSHOT.value,
+            "args": {},
+            "requires_approval": False,
+            "summary": "截取电脑当前屏幕（仅临时预览，不长期留存）",
+        }
+
+    clip_write = re.search(
+        r"(?:把|将)\s*[「\"'“]?(.+?)[」\"'”]?\s*(?:复制到|粘贴到|发送到|发到|写入)\s*(?:电脑)?(?:的)?(?:剪贴板|剪切板)",
+        text,
+        re.DOTALL,
+    )
+    if clip_write:
+        val = clip_write.group(1).strip()
+        if val:
+            return {
+                "blocked": False,
+                "tool": DeviceRpcToolEnum.SET_CLIPBOARD.value,
+                "args": {"text": val},
+                "requires_approval": False,
+                "summary": f"将文字写入电脑剪贴板（{len(val)} 字）",
+            }
+
+    if re.search(r"(?:剪贴板|剪切板)", text) and not any(
+        k in text for k in ("复制到电脑", "发到电脑", "粘贴到电脑", "写入电脑")
+    ):
+        return {
+            "blocked": False,
+            "tool": DeviceRpcToolEnum.GET_CLIPBOARD.value,
+            "args": {},
+            "requires_approval": False,
+            "summary": "读取电脑当前剪贴板内容",
+        }
+
+    send_file_match = re.search(
+        r"(?:把|将)(?:电脑|桌面|授权目录)?(?:上|里|中)?(?:的)?(?:最新(?:的)?)?\s*(.+?)\s*(?:文件)?(?:发给我|传给我|发到手机|传到手机|发送到手机)",
+        text,
+    )
+    if send_file_match:
+        query = send_file_match.group(1).strip("「」\"'“” ")
+        if query and not any(w in query for w in ("屏幕", "截图", "截屏", "剪贴板", "剪切板")):
+            return {
+                "blocked": False,
+                "tool": DeviceRpcToolEnum.SEND_FILE_TO_PHONE.value,
+                "args": {"path_or_query": query},
+                "requires_approval": False,
+                "summary": f"定位并将「{query}」安全回传到手机",
+            }
 
     if re.search(
         r"^(?:查看|看看|列出|帮我看|帮我看看).{0,6}(?:电脑|授权|桌面).{0,6}(?:有哪些文件|有什么文件|文件夹|目录)[？?！!。.]*$",
@@ -232,6 +298,77 @@ async def plan_device_action(
         }
 
 
+def _safe_owner_prefix(owner_username: str) -> str:
+    return hashlib.sha256(owner_username.encode("utf-8")).hexdigest()[:16]
+
+
+async def enrich_device_transfer_result(
+    *,
+    owner_username: str,
+    res: dict[str, Any],
+) -> dict[str, Any]:
+    """将截屏或回传文件的 Base64 转为短期预签名临时 URL（10~15 分钟自动过期销毁），避免 SSE/状态膨胀。"""
+    if not res.get("ok"):
+        return res
+    tool = str(res.get("tool") or "")
+    raw_data = res.get("data")
+    if not isinstance(raw_data, dict):
+        return res
+    data = dict(raw_data)
+    owner_hash = _safe_owner_prefix(owner_username)
+
+    if tool == DeviceRpcToolEnum.CAPTURE_SCREENSHOT.value:
+        b64 = str(data.pop("image_base64", "") or "")
+        if b64:
+            raw_bytes = base64.b64decode(b64)
+            mime = str(data.get("mime_type") or "image/jpeg")
+            data["expires_minutes"] = 10
+            try:
+                key = f"tmp-screenshots/{owner_hash}/{uuid.uuid4().hex}.jpg"
+                await storage_service.put_bytes_at_key(
+                    object_key=key,
+                    data=raw_bytes,
+                    content_type=mime,
+                )
+                data["image_url"] = await storage_service.presign_get_url(
+                    key, expires_seconds=600
+                )
+                data["storage_temp"] = True
+            except Exception as exc:
+                logger.warning("screenshot_temp_upload_fallback", error=str(exc))
+                data["image_url"] = f"data:{mime};base64,{b64}"
+                data["storage_temp"] = False
+        res = {**res, "data": data}
+        return res
+
+    if tool == DeviceRpcToolEnum.SEND_FILE_TO_PHONE.value:
+        b64 = str(data.pop("content_base64", "") or "")
+        if b64:
+            raw_bytes = base64.b64decode(b64)
+            filename = str(data.get("filename") or "file.bin")
+            mime = str(data.get("mime_type") or "application/octet-stream")
+            ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ".bin"
+            key = f"tmp-files/{owner_hash}/{uuid.uuid4().hex}{ext}"
+            data["expires_minutes"] = 15
+            await storage_service.put_bytes_at_key(
+                object_key=key,
+                data=raw_bytes,
+                content_type=mime,
+            )
+            encoded_name = quote(filename)
+            data["download_url"] = await storage_service.presign_get_url(
+                key,
+                expires_seconds=900,
+                response_headers={
+                    "response-content-disposition": f"attachment; filename*=UTF-8''{encoded_name}"
+                },
+            )
+        res = {**res, "data": data}
+        return res
+
+    return res
+
+
 async def execute_device_action_plan(
     *,
     owner_username: str,
@@ -241,21 +378,33 @@ async def execute_device_action_plan(
     tool = str(plan.get("tool") or "")
     raw_args = plan.get("args")
     args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    timeout_s = (
+        45.0
+        if tool
+        in (
+            DeviceRpcToolEnum.SEND_FILE_TO_PHONE.value,
+            DeviceRpcToolEnum.CAPTURE_SCREENSHOT.value,
+        )
+        else 25.0
+    )
     res = await device_relay.invoke_rpc(
         owner_username=owner_username,
         tool=tool,
         args=args,
         device_id=plan.get("device_id"),
         device_name_hint=plan.get("device_name"),
-        timeout_seconds=25.0,
+        timeout_seconds=timeout_s,
     )
+    res = await enrich_device_transfer_result(owner_username=owner_username, res=res)
     trace = {
         "server": f"desktop-agent:{res.get('device_name', 'pc')}",
         "tool": tool,
         "transport": "wss-relay",
         "status": "ok" if res.get("ok") else f"error:{res.get('error')}",
         "duration_ms": res.get("duration_ms", 0.0),
-        "args": {k: ("<content>" if k == "content" else v) for k, v in args.items()},
+        "args": {
+            k: ("<content>" if k in {"content", "text"} else v) for k, v in args.items()
+        },
     }
     return res, trace
 
@@ -334,5 +483,31 @@ def format_device_action_reply(res: dict[str, Any]) -> str:
             f"- 原文件：`{data.get('original_path', '')}`\n"
             f"- 回收位置：`{data.get('trashed_to', '')}`"
         )
+
+    if tool == DeviceRpcToolEnum.CAPTURE_SCREENSHOT.value:
+        w = data.get("width", 0)
+        h = data.get("height", 0)
+        kb = round(int(data.get("size_bytes") or 0) / 1024, 0)
+        return f"已截取电脑「**{dev_name}**」当前屏幕（{w}×{h} · {int(kb)} KB），临时预览 10 分钟内有效、不长期留存："
+
+    if tool == DeviceRpcToolEnum.SEND_FILE_TO_PHONE.value:
+        fname = str(data.get("filename") or "文件")
+        size = int(data.get("size_bytes") or 0)
+        size_label = (
+            f"{round(size / (1024 * 1024), 2)} MB"
+            if size >= 1024 * 1024
+            else f"{round(size / 1024, 1)} KB"
+        )
+        return f"已从电脑「**{dev_name}**」取回「**{fname}**」（{size_label}），点击下方卡片即可下载/预览（临时链接 15 分钟有效）："
+
+    if tool == DeviceRpcToolEnum.GET_CLIPBOARD.value:
+        clip = str(data.get("text") or "")
+        if not clip:
+            return f"电脑「**{dev_name}**」当前剪贴板是空的，或不是纯文本内容。"
+        suffix = "（内容较长已截断）" if data.get("truncated") else ""
+        return f"已读取电脑「**{dev_name}**」的剪贴板内容{suffix}："
+
+    if tool == DeviceRpcToolEnum.SET_CLIPBOARD.value:
+        return f"已将文字（共 {data.get('length', 0)} 字）同步到电脑「**{dev_name}**」剪贴板，现在直接在电脑按 `Ctrl+V` 即可粘贴！"
 
     return f"电脑「**{dev_name}**」已完成操作 `{tool}`。"

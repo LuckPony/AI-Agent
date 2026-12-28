@@ -223,7 +223,12 @@ class DesktopAgentRuntime:
             self._reconnect_event.clear()
 
             try:
-                async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
+                async with websockets.connect(
+                    ws_url,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    max_size=24 * 1024 * 1024,
+                ) as ws:
                     await ws.send(
                         json.dumps(
                             {
