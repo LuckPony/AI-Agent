@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -239,64 +240,102 @@ def _prune_old_cached_releases(keep_tag: str) -> None:
             shutil.rmtree(child, ignore_errors=True)
 
 
+def _release_cache_paths(info: DesktopReleaseInfo) -> tuple[str, Path, Path]:
+    safe_tag = re.sub(r"[^A-Za-z0-9_.-]+", "_", info.tag or info.version or "latest")
+    target_dir = _CACHE_ROOT / safe_tag
+    target_file = target_dir / (info.filename or "chief-agent.exe")
+    return safe_tag, target_dir, target_file
+
+
+def get_cached_release_exe(info: DesktopReleaseInfo) -> Path | None:
+    """若安装包已在本地或服务端完整缓存，立即返回路径供零等待下载。"""
+    if not info.available:
+        return None
+    if info.local_path:
+        lp = Path(info.local_path)
+        if lp.exists() and lp.is_file():
+            return lp
+    _, _, target_file = _release_cache_paths(info)
+    if target_file.exists() and target_file.stat().st_size > 0:
+        expected = int(info.size_bytes or 0)
+        if expected <= 0 or target_file.stat().st_size == expected:
+            return target_file
+    return None
+
+
+def _resolve_download_target(info: DesktopReleaseInfo) -> tuple[str, dict[str, str]]:
+    has_token = bool((settings.desktop_release_github_token or settings.github_token).strip())
+    if has_token and info.asset_api_url:
+        return info.asset_api_url, _github_headers("application/octet-stream")
+    url = info.browser_download_url or info.asset_api_url
+    if url and "api.github.com" in url:
+        return url, _github_headers("application/octet-stream")
+    return url, {"User-Agent": "Dongshi-Assistant-ReleaseProxy/1.0"}
+
+
+_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0)
+
+
+async def stream_and_cache_release_exe(info: DesktopReleaseInfo) -> AsyncGenerator[bytes, None]:
+    """边从 GitHub 拉取边实时流式吐给客户端（首字节立刻响应），完成后原子校验并写入本地缓存。"""
+    safe_tag, target_dir, target_file = _release_cache_paths(info)
+    download_url, headers = _resolve_download_target(info)
+    if not download_url:
+        raise FileNotFoundError("未找到可用的安装包下载地址。")
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    part_file = target_dir / f"{target_file.name}.{os.getpid()}.{int(time.time() * 1000)}.part"
+    hasher = hashlib.sha256()
+    completed = False
+
+    try:
+        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
+            async with client.stream("GET", download_url, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"拉取桌面端安装包失败（HTTP {resp.status_code}）。")
+                with part_file.open("wb") as out:
+                    async for chunk in resp.aiter_bytes(chunk_size=128 * 1024):
+                        if not chunk:
+                            continue
+                        out.write(chunk)
+                        hasher.update(chunk)
+                        yield chunk
+
+        if info.sha256 and hasher.hexdigest().lower() != info.sha256.lower():
+            part_file.unlink(missing_ok=True)
+            raise RuntimeError("桌面端安装包 SHA-256 校验不通过，已丢弃缓存。")
+
+        os.replace(part_file, target_file)
+        _prune_old_cached_releases(safe_tag)
+        completed = True
+        logger.info(
+            "desktop_release_cached",
+            tag=info.tag,
+            size_bytes=target_file.stat().st_size,
+        )
+    finally:
+        if not completed:
+            part_file.unlink(missing_ok=True)
+
+
 async def ensure_cached_release_exe(info: DesktopReleaseInfo) -> Path:
     """将最新 Release 的 chief-agent.exe 缓存到服务端本地，供前端直链秒下与桌面端静默自更新。"""
     if not info.available:
         raise FileNotFoundError("当前尚未发布桌面端安装包，请先推送到 master 分支触发自动构建。")
 
-    if info.local_path:
-        lp = Path(info.local_path)
-        if lp.exists() and lp.is_file():
-            return lp
-
-    safe_tag = re.sub(r"[^A-Za-z0-9_.-]+", "_", info.tag or info.version or "latest")
-    target_dir = _CACHE_ROOT / safe_tag
-    target_file = target_dir / (info.filename or "chief-agent.exe")
-
-    if target_file.exists() and target_file.stat().st_size > 0:
-        return target_file
+    cached = get_cached_release_exe(info)
+    if cached is not None:
+        return cached
 
     async with _download_lock:
-        if target_file.exists() and target_file.stat().st_size > 0:
-            return target_file
+        cached = get_cached_release_exe(info)
+        if cached is not None:
+            return cached
 
-        target_dir.mkdir(parents=True, exist_ok=True)
-        part_file = target_dir / f"{target_file.name}.part"
+        async for _ in stream_and_cache_release_exe(info):
+            pass
 
-        has_token = bool((settings.desktop_release_github_token or settings.github_token).strip())
-        if has_token and info.asset_api_url:
-            download_url = info.asset_api_url
-            headers = _github_headers("application/octet-stream")
-        else:
-            download_url = info.browser_download_url or info.asset_api_url
-            headers = _github_headers("application/octet-stream")
-
-        if not download_url:
-            raise FileNotFoundError("未找到可用的安装包下载地址。")
-
-        hasher = hashlib.sha256()
-        try:
-            async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
-                async with client.stream("GET", download_url, headers=headers) as resp:
-                    if resp.status_code != 200:
-                        raise RuntimeError(f"拉取桌面端安装包失败（HTTP {resp.status_code}）。")
-                    with part_file.open("wb") as out:
-                        async for chunk in resp.aiter_bytes(chunk_size=128 * 1024):
-                            out.write(chunk)
-                            hasher.update(chunk)
-
-            if info.sha256 and hasher.hexdigest().lower() != info.sha256.lower():
-                part_file.unlink(missing_ok=True)
-                raise RuntimeError("桌面端安装包 SHA-256 校验不通过，已中止缓存。")
-
-            os.replace(part_file, target_file)
-            _prune_old_cached_releases(safe_tag)
-            logger.info(
-                "desktop_release_cached",
-                tag=info.tag,
-                size_bytes=target_file.stat().st_size,
-            )
-            return target_file
-        except Exception:
-            part_file.unlink(missing_ok=True)
-            raise
+        final_cached = get_cached_release_exe(info)
+        if final_cached is None:
+            raise RuntimeError("缓存桌面端安装包失败。")
+        return final_cached

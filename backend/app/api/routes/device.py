@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
@@ -42,7 +42,9 @@ from app.schemas.device_relay import (
 from app.schemas.event import EventRead
 from app.services.desktop_release_service import (
     ensure_cached_release_exe,
+    get_cached_release_exe,
     get_latest_desktop_release,
+    stream_and_cache_release_exe,
 )
 from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
@@ -284,29 +286,39 @@ async def get_latest_desktop_agent_release(
     )
 
 
-@router.get("/devices/agent/download")
-async def download_desktop_agent_exe() -> FileResponse:
-    """同源直链流式下载最新 chief-agent.exe（不跳转 GitHub，支持 PWA 静默下载与桌面端自更新）。"""
+@router.get("/devices/agent/download", response_model=None)
+async def download_desktop_agent_exe() -> FileResponse | StreamingResponse:
+    """同源直链流式下载最新 chief-agent.exe（命中缓存秒下；未缓存时边拉边吐，实时反馈进度）。"""
     info = await get_latest_desktop_release()
     if not info.available:
         raise HTTPException(
             status_code=404,
             detail="暂未检测到已发布的桌面端安装包，请先推送到 master 触发 GitHub Action 打包。",
         )
-    try:
-        exe_path = await ensure_cached_release_exe(info)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"获取安装包失败：{exc}") from exc
 
-    return FileResponse(
-        path=exe_path,
+    filename = info.filename or "chief-agent.exe"
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Agent-Version": info.version,
+        "Cache-Control": "no-cache",
+    }
+
+    cached = get_cached_release_exe(info)
+    if cached is not None:
+        return FileResponse(
+            path=cached,
+            media_type="application/octet-stream",
+            filename=filename,
+            headers=headers,
+        )
+
+    if info.size_bytes and info.size_bytes > 0:
+        headers["Content-Length"] = str(int(info.size_bytes))
+
+    return StreamingResponse(
+        stream_and_cache_release_exe(info),
         media_type="application/octet-stream",
-        filename=info.filename or "chief-agent.exe",
-        headers={
-            "Content-Disposition": f'attachment; filename="{info.filename or "chief-agent.exe"}"',
-            "X-Agent-Version": info.version,
-            "Cache-Control": "no-cache",
-        },
+        headers=headers,
     )
 
 
