@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     # 桌面端自动发版与高速下载配置（支持 OSS/R2/CDN 直链或 GitHub 镜像加速，仅保留最新版本）
     desktop_release_repo: str = "LuckPony/AI-Agent"
     desktop_release_github_token: str = ""
-    desktop_release_cache_ttl_seconds: int = 180
+    desktop_release_cache_ttl_seconds: int = 60
     desktop_release_public_url: str = ""
     desktop_release_meta_url: str = ""
     desktop_release_mirror_prefix: str = "https://gh-proxy.com/"

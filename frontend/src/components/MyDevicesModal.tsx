@@ -85,13 +85,13 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   const downloadAbortRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
 
-  const loadDevices = useCallback(async () => {
+  const loadDevices = useCallback(async (forceRefreshRelease = false) => {
     setLoading(true);
     setError(null);
     try {
       const [list, rel] = await Promise.all([
         fetchMyDevices(),
-        fetchLatestDesktopRelease().catch(() => null),
+        fetchLatestDesktopRelease(forceRefreshRelease).catch(() => null),
       ]);
       setDevices(list);
       if (rel) setReleaseInfo(rel);
@@ -313,9 +313,9 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void loadDevices()}
+              onClick={() => void loadDevices(true)}
               disabled={loading}
-              title="刷新在线状态"
+              title="刷新在线状态与最新版本"
               className="rounded-full p-1.5 text-[#6B7280] transition hover:bg-slate-100 hover:text-[#111827]"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />

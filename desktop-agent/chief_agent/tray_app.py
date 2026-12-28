@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import httpx
 import pystray
@@ -244,29 +244,126 @@ class ChiefTrayApp:
             if not confirm:
                 return
 
-            ok, data, error = execute_tool(
-                "self_update",
-                {
-                    "version": latest_ver,
-                    "sha256": str(info.get("sha256") or "").strip(),
-                },
-                self.config,
-                notify=self._handle_notify,
+            self._run_update_with_progress_dialog(
+                latest_ver=latest_ver,
+                expected_sha256=str(info.get("sha256") or "").strip(),
+                size_bytes=int(info.get("size_bytes") or 0),
             )
-            if not ok:
-                self._run_tk_dialog(
-                    lambda _r: messagebox.showerror("自动更新失败", error or "更新过程中出现异常，请稍后重试。")
-                )
-                return
-
-            if data.get("restarting"):
-                self.runtime.stop()
-                self._handle_update_exit()
-            else:
-                msg = str(data.get("message") or f"已下载新版本 v{latest_ver}。")
-                self._run_tk_dialog(lambda _r: messagebox.showinfo("更新已就绪", msg))
 
         threading.Thread(target=_worker, name="chief-agent-update-check", daemon=True).start()
+
+    def _run_update_with_progress_dialog(
+        self,
+        *,
+        latest_ver: str,
+        expected_sha256: str,
+        size_bytes: int,
+    ) -> None:
+        result_box: dict[str, object] = {"ok": False, "data": {}, "error": None}
+
+        with _tk_lock:
+            root = tk.Tk()
+            root.title(f"懂事助手 · 正在更新 v{latest_ver}")
+            root.geometry("380x140")
+            root.resizable(False, False)
+            root.attributes("-topmost", True)
+            root.eval("tk::PlaceWindow . center")
+
+            frame = ttk.Frame(root, padding=16)
+            frame.pack(fill="both", expand=True)
+
+            title_lbl = ttk.Label(
+                frame,
+                text=f"正在下载新版本 v{latest_ver}...",
+                font=("Microsoft YaHei UI", 10, "bold"),
+            )
+            title_lbl.pack(anchor="w")
+
+            bar = ttk.Progressbar(frame, mode="indeterminate", length=340)
+            bar.pack(fill="x", pady=(12, 8))
+            bar.start(12)
+
+            detail_lbl = ttk.Label(
+                frame,
+                text="正在连接服务器准备安装包，请稍候...",
+                font=("Microsoft YaHei UI", 9),
+                foreground="#4B5563",
+            )
+            detail_lbl.pack(anchor="w")
+
+            state: dict[str, float | int | bool] = {
+                "loaded": 0,
+                "total": size_bytes,
+                "speed": 0.0,
+                "done": False,
+            }
+
+            def _fmt_mb(num: int | float) -> str:
+                return f"{float(num) / (1024 * 1024):.1f} MB"
+
+            def _on_progress(loaded: int, total: int, speed: float) -> None:
+                state["loaded"] = loaded
+                state["total"] = total
+                state["speed"] = speed
+
+            def _dl_worker() -> None:
+                ok, data, error = execute_tool(
+                    "self_update",
+                    {
+                        "version": latest_ver,
+                        "sha256": expected_sha256,
+                        "size_bytes": size_bytes,
+                    },
+                    self.config,
+                    notify=self._handle_notify,
+                    on_progress=_on_progress,
+                )
+                result_box["ok"] = ok
+                result_box["data"] = data
+                result_box["error"] = error
+                state["done"] = True
+
+            def _poll_ui() -> None:
+                if state["done"]:
+                    bar.stop()
+                    root.destroy()
+                    return
+                loaded = int(state["loaded"])
+                total = int(state["total"])
+                speed = float(state["speed"])
+                if total > 0 and loaded > 0:
+                    if str(bar.cget("mode")) != "determinate":
+                        bar.stop()
+                        bar.configure(mode="determinate", maximum=100)
+                    pct = min(99, int(loaded * 100 / total))
+                    bar["value"] = pct
+                    title_lbl.configure(text=f"正在下载新版本 v{latest_ver}（{pct}%）")
+                    speed_str = f" · {_fmt_mb(speed)}/s" if speed > 0 else ""
+                    detail_lbl.configure(text=f"{_fmt_mb(loaded)} / {_fmt_mb(total)}{speed_str}")
+                elif loaded > 0:
+                    detail_lbl.configure(text=f"已下载 {_fmt_mb(loaded)}...")
+                root.after(120, _poll_ui)
+
+            root.protocol("WM_DELETE_WINDOW", lambda: None)
+            threading.Thread(target=_dl_worker, name="chief-agent-update-dl", daemon=True).start()
+            root.after(120, _poll_ui)
+            root.mainloop()
+
+        ok = bool(result_box["ok"])
+        data = result_box["data"] if isinstance(result_box["data"], dict) else {}
+        error = str(result_box["error"] or "")
+        if not ok:
+            self._run_tk_dialog(
+                lambda _r: messagebox.showerror("自动更新失败", error or "更新过程中出现异常，请稍后重试。")
+            )
+            return
+
+        if data.get("restarting"):
+            self.runtime.stop()
+            self._handle_update_exit()
+        else:
+            msg = str(data.get("message") or f"已下载新版本 v{latest_ver}。")
+            self._run_tk_dialog(lambda _r: messagebox.showinfo("更新已就绪", msg))
 
     def _on_check_update(self, _icon, _item) -> None:
         self._check_update(interactive=True)

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,6 +64,7 @@ _COMMON_VSCODE_PATHS = (
 )
 
 NotifyCallback = Callable[[str, str], None]
+ProgressCallback = Callable[[int, int, float], None]
 
 
 def _probe_gpu() -> str:
@@ -156,6 +158,7 @@ def execute_tool(
     cfg: AgentConfig,
     *,
     notify: NotifyCallback | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> tuple[bool, dict[str, Any], str | None]:
     """统一路由执行本地白名单工具，并强制写审计日志。"""
     try:
@@ -200,7 +203,7 @@ def execute_tool(
             return True, data, None
 
         if tool == "self_update":
-            data = _tool_self_update(args, cfg, notify=notify)
+            data = _tool_self_update(args, cfg, notify=notify, on_progress=on_progress)
             append_audit(tool, args, ok=True, detail=data.get("message", ""))
             return True, data, None
 
@@ -526,10 +529,12 @@ def _tool_self_update(
     cfg: AgentConfig,
     *,
     notify: NotifyCallback | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """安全自更新：仅从当前已信任的云端服务器下载最新安装包，校验 MZ 头与 SHA-256 后无缝替换重启。"""
     target_version = str(args.get("version") or "latest").strip()
     expected_sha256 = str(args.get("sha256") or "").strip().lower()
+    fallback_total = int(args.get("size_bytes") or 0)
 
     # 安全红线：严禁从任意第三方 URL 拉取可执行文件，固定只从用户已绑定的 server_url 下载
     download_url = f"{cfg.normalized_server_url()}/api/devices/agent/download"
@@ -546,10 +551,16 @@ def _tool_self_update(
     hasher = hashlib.sha256()
     total_bytes = 0
     header_bytes = b""
+    start_time = time.monotonic()
+    last_emit = 0.0
     try:
         with httpx.Client(timeout=180.0, follow_redirects=True) as client:
             with client.stream("GET", download_url) as resp:
                 resp.raise_for_status()
+                header_len = int(resp.headers.get("content-length") or 0)
+                expected_total = header_len if header_len > 0 else fallback_total
+                if on_progress:
+                    on_progress(0, expected_total, 0.0)
                 with part_path.open("wb") as out:
                     for chunk in resp.iter_bytes(chunk_size=128 * 1024):
                         if not header_bytes:
@@ -557,6 +568,14 @@ def _tool_self_update(
                         out.write(chunk)
                         hasher.update(chunk)
                         total_bytes += len(chunk)
+                        if on_progress:
+                            now = time.monotonic()
+                            if now - last_emit >= 0.12 or (
+                                expected_total > 0 and total_bytes >= expected_total
+                            ):
+                                last_emit = now
+                                elapsed = max(0.05, now - start_time)
+                                on_progress(total_bytes, expected_total, total_bytes / elapsed)
 
         if total_bytes < 1024 * 1024 or header_bytes != b"MZ":
             raise SandboxPolicyError("下载的安装包格式异常或损坏，已中止自动更新。")
