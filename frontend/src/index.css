@@ -19,8 +19,10 @@ body,
   -webkit-text-size-adjust: 100%;
 }
 
-.pt-safe-top {
+/* 对齐 mianba-pwa：由 #root 统一承接顶部安全区与纯白底色，彻底避免 iOS 状态栏雾化覆盖顶栏 */
+#root {
   padding-top: env(safe-area-inset-top, 0px);
+  background: #ffffff;
 }
 
 .pb-safe-nav {
