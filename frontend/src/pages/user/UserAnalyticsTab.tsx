@@ -515,8 +515,8 @@ export function UserAnalyticsTab({
 
   return (
     <div className="flex h-full flex-col bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F2F5FA]">
-      {/* 顶栏：标题 + 周次切换（自动避开 iOS 灵动岛与状态栏） */}
-      <header className="pt-safe-top shrink-0 border-b border-slate-200/70 bg-white/92 backdrop-blur-xl">
+      {/* 顶栏：标题 + 周次切换（纯白底色，避免 iOS 26 顶部雾化） */}
+      <header className="pt-safe-top relative z-20 shrink-0 border-b border-slate-200/80 bg-white">
         <div className="flex items-center justify-between px-4 py-2.5">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#0F172A] to-[#2563EB] text-white shadow-sm">

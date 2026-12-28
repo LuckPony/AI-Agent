@@ -76,7 +76,7 @@ export function PwaUpdateBanner() {
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(3.85rem+env(safe-area-inset-bottom,0px)*0.55)] z-50 flex justify-center px-3">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(3.35rem+max(0.35rem,env(safe-area-inset-bottom,0px)-1.35rem))] z-50 flex justify-center px-3">
       <div className="animate-chat-in pointer-events-auto flex w-full max-w-[436px] items-center gap-3 rounded-2xl border border-blue-200/80 bg-[#0F172A]/95 px-3.5 py-3 text-white shadow-[0_14px_38px_rgba(15,23,42,0.32)] backdrop-blur-xl">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#06B6D4] text-white shadow-sm">
           <Sparkles className="h-4.5 w-4.5" />

@@ -882,8 +882,8 @@ export function UserAppShell() {
           )}
         </div>
 
-        {/* 毛玻璃低位贴边四键底栏（贴合 iOS Home Indicator） */}
-        <nav className="pb-safe-nav grid shrink-0 touch-none select-none grid-cols-4 border-t border-slate-200/75 bg-white/88 px-2 pt-1.5 backdrop-blur-xl">
+        {/* 紧贴底部手势条的清晰纯白四键底栏 */}
+        <nav className="pb-safe-nav relative z-20 grid shrink-0 touch-none select-none grid-cols-4 border-t border-slate-200/80 bg-white px-2 pt-1">
           {navItems.map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
             return (
@@ -891,18 +891,18 @@ export function UserAppShell() {
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                className={`flex flex-col items-center gap-0.5 rounded-xl py-0.5 text-[10px] font-medium transition ${
+                className={`flex flex-col items-center gap-0 rounded-xl py-0.5 text-[10px] font-medium transition ${
                   active ? "text-[#0F766E]" : "text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
                 <span
-                  className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
+                  className={`flex h-6 w-11 items-center justify-center rounded-full transition ${
                     active ? "bg-teal-50 text-[#0D9488]" : "bg-transparent"
                   }`}
                 >
-                  <Icon className={`h-[19px] w-[19px] ${active ? "stroke-[2.2]" : "stroke-[1.7]"}`} />
+                  <Icon className={`h-[18px] w-[18px] ${active ? "stroke-[2.2]" : "stroke-[1.7]"}`} />
                 </span>
-                <span>{label}</span>
+                <span className="mt-0.5 leading-none">{label}</span>
               </button>
             );
           })}

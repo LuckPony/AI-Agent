@@ -428,43 +428,77 @@ _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0
 
 
 async def stream_and_cache_release_exe(info: DesktopReleaseInfo) -> AsyncGenerator[bytes, None]:
-    """边从 GitHub 拉取边实时流式吐给客户端（首字节立刻响应），完成后原子校验并写入本地缓存。"""
+    """边从镜像/GitHub 拉取边实时流式吐给客户端（镜像失败自动回退直连），完成后原子校验并缓存。"""
     safe_tag, target_dir, target_file = _release_cache_paths(info)
-    download_url, headers = _resolve_download_target(info)
-    if not download_url:
+    primary_url, primary_headers = _resolve_download_target(info)
+    if not primary_url:
         raise FileNotFoundError("未找到可用的安装包下载地址。")
+
+    candidates: list[tuple[str, dict[str, str]]] = [(primary_url, primary_headers)]
+    # 若使用 GitHub 加速镜像且存在直连地址，准备一条直连兜底以防镜像波动
+    if (
+        settings.desktop_release_mirror_prefix.strip()
+        and not info.direct_public_url
+        and info.browser_download_url
+        and info.browser_download_url != primary_url
+    ):
+        candidates.append(
+            (info.browser_download_url, {"User-Agent": "Dongshi-Assistant-ReleaseProxy/1.0"})
+        )
 
     target_dir.mkdir(parents=True, exist_ok=True)
     part_file = target_dir / f"{target_file.name}.{os.getpid()}.{int(time.time() * 1000)}.part"
-    hasher = hashlib.sha256()
     completed = False
+    last_error: Exception | None = None
 
     try:
-        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-            async with client.stream("GET", download_url, headers=headers) as resp:
-                if resp.status_code != 200:
-                    raise RuntimeError(f"拉取桌面端安装包失败（HTTP {resp.status_code}）。")
-                with part_file.open("wb") as out:
-                    async for chunk in resp.aiter_bytes(chunk_size=128 * 1024):
-                        if not chunk:
-                            continue
-                        out.write(chunk)
-                        hasher.update(chunk)
-                        yield chunk
+        for idx, (download_url, headers) in enumerate(candidates):
+            hasher = hashlib.sha256()
+            emitted_any = False
+            try:
+                async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
+                    async with client.stream("GET", download_url, headers=headers) as resp:
+                        if resp.status_code != 200:
+                            raise RuntimeError(
+                                f"拉取桌面端安装包失败（HTTP {resp.status_code}）。"
+                            )
+                        with part_file.open("wb") as out:
+                            async for chunk in resp.aiter_bytes(chunk_size=128 * 1024):
+                                if not chunk:
+                                    continue
+                                out.write(chunk)
+                                hasher.update(chunk)
+                                emitted_any = True
+                                yield chunk
 
-        if info.sha256 and hasher.hexdigest().lower() != info.sha256.lower():
-            part_file.unlink(missing_ok=True)
-            raise RuntimeError("桌面端安装包 SHA-256 校验不通过，已丢弃缓存。")
+                if info.sha256 and hasher.hexdigest().lower() != info.sha256.lower():
+                    part_file.unlink(missing_ok=True)
+                    raise RuntimeError("桌面端安装包 SHA-256 校验不通过，已丢弃缓存。")
 
-        os.replace(part_file, target_file)
-        _prune_old_cached_releases(safe_tag)
-        _schedule_storage_sync(info, target_file)
-        completed = True
-        logger.info(
-            "desktop_release_cached",
-            tag=info.tag,
-            size_bytes=target_file.stat().st_size,
-        )
+                os.replace(part_file, target_file)
+                _prune_old_cached_releases(safe_tag)
+                _schedule_storage_sync(info, target_file)
+                completed = True
+                logger.info(
+                    "desktop_release_cached",
+                    tag=info.tag,
+                    size_bytes=target_file.stat().st_size,
+                    via_mirror=(idx == 0 and len(candidates) > 1),
+                )
+                return
+            except Exception as exc:
+                last_error = exc
+                part_file.unlink(missing_ok=True)
+                if emitted_any or idx + 1 >= len(candidates):
+                    raise
+                logger.warning(
+                    "desktop_release_mirror_fallback",
+                    mirror_url=download_url,
+                    error=str(exc),
+                )
+
+        if last_error is not None:
+            raise last_error
     finally:
         if not completed:
             part_file.unlink(missing_ok=True)

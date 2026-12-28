@@ -288,8 +288,8 @@ export function UserChatTab({
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden overscroll-none bg-gradient-to-b from-[#F4F7FC] via-[#F7F8FA] to-[#F3F5F9]">
-      {/* 高级磨砂玻璃顶栏（自动避开 iOS 灵动岛与状态栏） */}
-      <header className="pt-safe-top shrink-0 touch-none select-none border-b border-slate-200/70 bg-white/92 backdrop-blur-xl">
+      {/* 清晰纯白顶栏（去除半透明模糊层，彻底消除 iOS 26 顶部雾化遮罩） */}
+      <header className="pt-safe-top relative z-20 shrink-0 touch-none select-none border-b border-slate-200/80 bg-white">
         <div className="flex items-center justify-between px-4 py-2.5">
           <div className="flex items-center gap-2.5">
             <img

@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     desktop_release_cache_ttl_seconds: int = 180
     desktop_release_public_url: str = ""
     desktop_release_meta_url: str = ""
-    desktop_release_mirror_prefix: str = ""
+    desktop_release_mirror_prefix: str = "https://gh-proxy.com/"
     desktop_release_sync_storage: bool = True
 
     # V4 个人带宽容量（Capacity）阈值配置
