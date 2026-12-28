@@ -26,7 +26,7 @@ body,
 }
 
 .pb-safe-nav {
-  padding-bottom: max(0.35rem, calc(env(safe-area-inset-bottom, 0px) - 1.35rem));
+  padding-bottom: max(0.6rem, calc(env(safe-area-inset-bottom, 0px) - 0.5rem));
 }
 
 .scroll-area-touch {
