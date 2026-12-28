@@ -236,11 +236,17 @@ def _apply_mirror_prefix(url: str) -> str:
 
 
 async def _fetch_oss_latest_release() -> DesktopReleaseInfo | None:
-    """优先从独立 OSS/CDN/R2 直链读取 latest.json 与固定最新版 exe（免走 SSH 隧道）。"""
+    """优先从独立 OSS/CDN/R2 或前端机 Nginx /download/ 直链读取 latest.json 与最新版 exe（免走 SSH 隧道）。"""
     public_url = settings.desktop_release_public_url.strip()
-    meta_url = settings.desktop_release_meta_url.strip() or (
-        _derive_meta_url_from_public(public_url) if public_url else ""
-    )
+    meta_url = settings.desktop_release_meta_url.strip()
+    # 生产环境未显式填写 DESKTOP_RELEASE_PUBLIC_URL 时，自动探测同源前端机 /download/ 静态目录
+    if not public_url and not meta_url and settings.app_env.lower() == "prod":
+        fb = settings.frontend_base_url.strip().rstrip("/")
+        if fb.startswith("https://") or fb.startswith("http://"):
+            public_url = f"{fb}/download/chief-agent.exe"
+            meta_url = f"{fb}/download/latest.json"
+    if not meta_url and public_url:
+        meta_url = _derive_meta_url_from_public(public_url)
     if not public_url and not meta_url:
         return None
 
@@ -268,7 +274,8 @@ async def _fetch_oss_latest_release() -> DesktopReleaseInfo | None:
     except Exception as exc:
         logger.warning("desktop_release_oss_meta_failed", error=str(exc))
 
-    if public_url:
+    # 仅当用户显式配置了 DESKTOP_RELEASE_PUBLIC_URL 时才在 meta 失败时兜底返回；自动探测 404 时平滑回退 GitHub
+    if settings.desktop_release_public_url.strip():
         return DesktopReleaseInfo(
             available=True,
             version="latest",
