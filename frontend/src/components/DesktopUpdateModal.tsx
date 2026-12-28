@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, CheckCircle2, Download, Loader2, X } from "lucide-react";
 import {
+  downloadExeWithProgress,
   fetchLatestDesktopRelease,
   fetchMyDevices,
+  formatBytesMb,
   getRecordedDownloadedVersion,
   isNewerVersion,
   recordDownloadedVersion,
   triggerDeviceSelfUpdate,
-  triggerSilentExeDownload,
   type DesktopAgentReleaseInfo,
+  type DownloadProgressState,
   type UserDeviceItem,
 } from "../api/devices";
 
@@ -28,6 +30,8 @@ export function DesktopUpdateModal({ username }: DesktopUpdateModalProps) {
   const [statusText, setStatusText] = useState<string | null>(null);
   const [doneOk, setDoneOk] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [downloadState, setDownloadState] = useState<DownloadProgressState | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -96,6 +100,8 @@ export function DesktopUpdateModal({ username }: DesktopUpdateModalProps) {
         window.clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
       }
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
     };
   }, [username]);
 
@@ -118,12 +124,32 @@ export function DesktopUpdateModal({ username }: DesktopUpdateModalProps) {
   const handleConfirmUpdate = async () => {
     setErrorText(null);
     if (!hasOnlineTargets) {
-      // 电脑当前离线：无跳转直接触发安装包下载，不离开当前页面
-      triggerSilentExeDownload(release);
-      setDoneOk(true);
-      setStatusText(
-        `已直接开始下载最新版 v${release.version}（${release.filename}），下载完成后双击替换运行即可。`
+      // 电脑当前离线：流式下载安装包并展示实时进度条
+      downloadAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      downloadAbortRef.current = ctrl;
+      setUpdating(true);
+      setStatusText(null);
+      await downloadExeWithProgress(
+        release,
+        (next) => {
+          setDownloadState(next);
+          if (next.status === "done") {
+            setUpdating(false);
+            setDoneOk(true);
+            setStatusText(
+              `下载完成！${release.filename}（${formatBytesMb(next.loadedBytes)}），双击替换运行即可。`
+            );
+          } else if (next.status === "error") {
+            setUpdating(false);
+            setErrorText(next.error || "下载安装包失败，请重试。");
+          } else if (next.status === "cancelled") {
+            setUpdating(false);
+          }
+        },
+        ctrl.signal
       );
+      if (downloadAbortRef.current === ctrl) downloadAbortRef.current = null;
       return;
     }
 
@@ -240,6 +266,46 @@ export function DesktopUpdateModal({ username }: DesktopUpdateModalProps) {
               是否更新到最新版 <strong>v{release.version}</strong>？点击后将直接开始下载安装包，无需跳转页面。
             </p>
           )}
+
+          {downloadState &&
+            (downloadState.status === "preparing" ||
+              downloadState.status === "downloading" ||
+              downloadState.status === "done") && (
+              <div className="rounded-2xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-[11px]">
+                <div className="flex items-center justify-between text-[#1E3A8A]">
+                  <span>
+                    {downloadState.status === "preparing"
+                      ? "正在准备安装包..."
+                      : downloadState.status === "done"
+                      ? "安装包已下载完成"
+                      : `${formatBytesMb(downloadState.loadedBytes)}${
+                          downloadState.totalBytes > 0
+                            ? ` / ${formatBytesMb(downloadState.totalBytes)}`
+                            : ""
+                        }`}
+                  </span>
+                  {downloadState.percent !== null && (
+                    <span className="font-mono font-semibold text-[#2563EB]">
+                      {downloadState.percent}%
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  {downloadState.status === "preparing" || downloadState.percent === null ? (
+                    <div className="h-full w-2/5 animate-pulse rounded-full bg-gradient-to-r from-[#2563EB] to-[#06B6D4]" />
+                  ) : (
+                    <div
+                      className={`h-full rounded-full transition-all duration-150 ${
+                        downloadState.status === "done"
+                          ? "bg-[#10B981]"
+                          : "bg-gradient-to-r from-[#2563EB] to-[#06B6D4]"
+                      }`}
+                      style={{ width: `${downloadState.percent}%` }}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
 
           {statusText && (
             <div

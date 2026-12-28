@@ -20,15 +20,17 @@ import {
 import {
   approveDevicePair,
   callDeviceRpc,
+  downloadExeWithProgress,
   fetchLatestDesktopRelease,
   fetchMyDevices,
+  formatBytesMb,
   isNewerVersion,
   recordDownloadedVersion,
   renameMyDevice,
   revokeMyDevice,
   triggerDeviceSelfUpdate,
-  triggerSilentExeDownload,
   type DesktopAgentReleaseInfo,
+  type DownloadProgressState,
   type UserDeviceItem,
 } from "../api/devices";
 import { navigateTo } from "../pages/navigation";
@@ -79,7 +81,8 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairNotice, setPairNotice] = useState<DeviceActionFeedback | null>(null);
   const [releaseInfo, setReleaseInfo] = useState<DesktopAgentReleaseInfo | null>(null);
-  const [downloadHint, setDownloadHint] = useState<string | null>(null);
+  const [downloadState, setDownloadState] = useState<DownloadProgressState | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
 
   const loadDevices = useCallback(async () => {
@@ -111,6 +114,8 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
         window.clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
     };
   }, [open, loadDevices]);
 
@@ -201,10 +206,29 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
     }
   };
 
+  const isDownloading =
+    downloadState?.status === "preparing" || downloadState?.status === "downloading";
+
   const handleDirectDownload = () => {
-    triggerSilentExeDownload(releaseInfo);
-    const verLabel = releaseInfo?.version ? ` v${releaseInfo.version}` : "";
-    setDownloadHint(`已开始下载桌面端${verLabel}（chief-agent.exe），无需跳转页面。`);
+    if (isDownloading) return;
+    downloadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    downloadAbortRef.current = ctrl;
+    void downloadExeWithProgress(
+      releaseInfo,
+      (next) => {
+        setDownloadState(next);
+        if (next.status === "done" || next.status === "error" || next.status === "cancelled") {
+          if (downloadAbortRef.current === ctrl) downloadAbortRef.current = null;
+        }
+      },
+      ctrl.signal
+    );
+  };
+
+  const handleCancelDownload = () => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
   };
 
   const handleSaveRename = async (deviceId: string) => {
@@ -537,12 +561,17 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
             {releaseInfo?.available && (
               <button
                 type="button"
+                disabled={isDownloading}
                 onClick={handleDirectDownload}
-                className="inline-flex items-center gap-1 rounded-full border border-blue-200/80 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-50"
+                className="inline-flex items-center gap-1 rounded-full border border-blue-200/80 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-50 disabled:opacity-60"
                 title="点击直接下载 Windows 客户端，无需跳转页面"
               >
-                <Download className="h-3 w-3" />
-                <span>下载客户端</span>
+                {isDownloading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Download className="h-3 w-3" />
+                )}
+                <span>{isDownloading ? "下载中..." : "下载客户端"}</span>
                 {releaseInfo.version && (
                   <span className="font-mono text-[10px] text-slate-400">
                     v{releaseInfo.version}
@@ -557,9 +586,89 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
             <br />
             2. 在弹出的网页点「确认绑定」，或者把电脑显示的 <strong>6 位配对码</strong> 填在下面直接确认：
           </p>
-          {downloadHint && (
-            <div className="mt-2 rounded-xl bg-white/90 px-2.5 py-1.5 text-[11px] text-[#2563EB]">
-              {downloadHint}
+          {downloadState && downloadState.status !== "cancelled" && (
+            <div
+              className={`mt-2 rounded-xl border px-3 py-2 text-[11px] ${
+                downloadState.status === "error"
+                  ? "border-rose-200 bg-rose-50/90 text-rose-700"
+                  : downloadState.status === "done"
+                  ? "border-emerald-200 bg-emerald-50/90 text-emerald-800"
+                  : "border-blue-100 bg-white/95 text-[#1E3A8A]"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium">
+                  {downloadState.status === "preparing" &&
+                    `正在准备桌面端${releaseInfo?.version ? ` v${releaseInfo.version}` : ""} 安装包...`}
+                  {downloadState.status === "downloading" &&
+                    `正在下载${releaseInfo?.version ? ` v${releaseInfo.version}` : ""}（chief-agent.exe）`}
+                  {downloadState.status === "done" &&
+                    `下载完成！${releaseInfo?.filename || "chief-agent.exe"}（${formatBytesMb(downloadState.loadedBytes)}）`}
+                  {downloadState.status === "error" &&
+                    `下载失败：${downloadState.error || "网络异常"}`}
+                </span>
+                {downloadState.status === "downloading" && downloadState.percent !== null && (
+                  <span className="shrink-0 font-mono text-[10px] font-semibold text-[#2563EB]">
+                    {downloadState.percent}%
+                  </span>
+                )}
+                {downloadState.status === "done" && (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                )}
+                {isDownloading && (
+                  <button
+                    type="button"
+                    onClick={handleCancelDownload}
+                    className="shrink-0 text-[10px] font-medium text-slate-400 hover:text-rose-600"
+                  >
+                    取消
+                  </button>
+                )}
+                {downloadState.status === "error" && (
+                  <button
+                    type="button"
+                    onClick={handleDirectDownload}
+                    className="shrink-0 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+
+              {(downloadState.status === "preparing" ||
+                downloadState.status === "downloading" ||
+                downloadState.status === "done") && (
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  {downloadState.status === "preparing" || downloadState.percent === null ? (
+                    <div className="h-full w-2/5 animate-pulse rounded-full bg-gradient-to-r from-[#2563EB] to-[#06B6D4]" />
+                  ) : (
+                    <div
+                      className={`h-full rounded-full transition-all duration-150 ${
+                        downloadState.status === "done"
+                          ? "bg-[#10B981]"
+                          : "bg-gradient-to-r from-[#2563EB] to-[#06B6D4]"
+                      }`}
+                      style={{ width: `${downloadState.percent}%` }}
+                    />
+                  )}
+                </div>
+              )}
+
+              {downloadState.status === "downloading" && (
+                <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
+                  <span>
+                    {formatBytesMb(downloadState.loadedBytes)}
+                    {downloadState.totalBytes > 0
+                      ? ` / ${formatBytesMb(downloadState.totalBytes)}`
+                      : ""}
+                  </span>
+                  {downloadState.speedBytesPerSec > 0 && (
+                    <span className="font-mono">
+                      {formatBytesMb(downloadState.speedBytesPerSec)}/s
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

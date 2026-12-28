@@ -207,6 +207,128 @@ export async function triggerDeviceSelfUpdate(deviceId: string): Promise<DeviceU
   return (await res.json()) as DeviceUpdateResult;
 }
 
+export interface DownloadProgressState {
+  status: "preparing" | "downloading" | "done" | "error" | "cancelled";
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  speedBytesPerSec: number;
+  error?: string;
+}
+
+export function formatBytesMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function downloadExeWithProgress(
+  release: DesktopAgentReleaseInfo | null | undefined,
+  onProgress: (state: DownloadProgressState) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const path = release?.download_path || "/api/devices/agent/download";
+  const url = apiUrl(path);
+  const filename = release?.filename || "chief-agent.exe";
+  const fallbackTotal = release?.size_bytes && release.size_bytes > 0 ? release.size_bytes : 0;
+
+  onProgress({
+    status: "preparing",
+    loadedBytes: 0,
+    totalBytes: fallbackTotal,
+    percent: null,
+    speedBytesPerSec: 0,
+  });
+
+  try {
+    const resp = await fetch(url, {
+      method: "GET",
+      signal,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      throw new Error(formatFriendlyHttpError(resp.status, errText, "下载安装包失败，请稍后重试"));
+    }
+
+    const headerLen = Number(resp.headers.get("content-length") || "0");
+    const totalBytes = headerLen > 0 ? headerLen : fallbackTotal;
+
+    let blob: Blob;
+    if (resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const chunks: BlobPart[] = [];
+      let loadedBytes = 0;
+      const startTime = performance.now();
+      let lastReportTime = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          loadedBytes += value.byteLength;
+          const now = performance.now();
+          if (now - lastReportTime >= 120 || (totalBytes > 0 && loadedBytes >= totalBytes)) {
+            lastReportTime = now;
+            const elapsedSec = Math.max(0.05, (now - startTime) / 1000);
+            onProgress({
+              status: "downloading",
+              loadedBytes,
+              totalBytes,
+              percent: totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : null,
+              speedBytesPerSec: loadedBytes / elapsedSec,
+            });
+          }
+        }
+      }
+      blob = new Blob(chunks, { type: "application/octet-stream" });
+    } else {
+      blob = await resp.blob();
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+
+    if (release?.version) {
+      recordDownloadedVersion(release.version);
+    }
+
+    const finalSize = blob.size || totalBytes;
+    onProgress({
+      status: "done",
+      loadedBytes: finalSize,
+      totalBytes: finalSize,
+      percent: 100,
+      speedBytesPerSec: 0,
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      onProgress({
+        status: "cancelled",
+        loadedBytes: 0,
+        totalBytes: fallbackTotal,
+        percent: null,
+        speedBytesPerSec: 0,
+      });
+      return;
+    }
+    onProgress({
+      status: "error",
+      loadedBytes: 0,
+      totalBytes: fallbackTotal,
+      percent: null,
+      speedBytesPerSec: 0,
+      error: err instanceof Error ? err.message : "下载过程中发生网络异常，请重试",
+    });
+  }
+}
+
 export function triggerSilentExeDownload(release?: DesktopAgentReleaseInfo | null): void {
   const path = release?.download_path || "/api/devices/agent/download";
   const url = apiUrl(path);
