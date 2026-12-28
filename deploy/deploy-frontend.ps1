@@ -50,7 +50,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tar 打包前端产物失败 (exit $LASTEXITCODE)" }
 
     Write-Host "==> [4/5] 上传前端产物、SSH 隧道服务与 Nginx 配置..." -ForegroundColor Cyan
-    ssh $FrontendHost "mkdir -p /opt/assistance-web/current /opt/assistance-web/certs"
+    ssh $FrontendHost "mkdir -p /opt/assistance-web/current /opt/assistance-web/certs /opt/assistance-web/downloads"
     if ($LASTEXITCODE -ne 0) { throw "SSH 创建前端目录失败 (exit $LASTEXITCODE)" }
 
     scp $TarPath "${FrontendHost}:/opt/assistance-web/assistance-dist.tar.gz"

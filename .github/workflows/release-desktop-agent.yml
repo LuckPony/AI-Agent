@@ -219,3 +219,26 @@ jobs:
           print(f"Uploaded latest build cleanly: s3://{bucket}/{exe_key} and {meta_key}")
           '@
           uv run --no-project --with minio python -c $py
+
+      - name: Sync latest build directly to 106 Nginx /download/ (optional)
+        if: env.FRONTEND_SSH_KEY != '' && env.FRONTEND_HOST != ''
+        env:
+          FRONTEND_SSH_KEY: ${{ secrets.FRONTEND_SSH_KEY }}
+          FRONTEND_HOST: ${{ secrets.FRONTEND_HOST }}
+          FRONTEND_PORT: ${{ secrets.FRONTEND_PORT || '22' }}
+          FRONTEND_DOWNLOAD_DIR: ${{ secrets.FRONTEND_DOWNLOAD_DIR || '/opt/assistance-web/downloads' }}
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP "frontend_deploy_key"
+          [System.IO.File]::WriteAllText($keyPath, ($env:FRONTEND_SSH_KEY.Trim() + "`n"), [System.Text.UTF8Encoding]::new($false))
+          icacls $keyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+          try {
+            $sshOpts = @("-i", $keyPath, "-P", $env:FRONTEND_PORT, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL")
+            $sshCmdOpts = @("-i", $keyPath, "-p", $env:FRONTEND_PORT, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL")
+            ssh @sshCmdOpts $env:FRONTEND_HOST "mkdir -p '$env:FRONTEND_DOWNLOAD_DIR'"
+            scp @sshOpts "desktop-agent/dist/chief-agent.exe" "$($env:FRONTEND_HOST):$($env:FRONTEND_DOWNLOAD_DIR)/chief-agent.exe.tmp"
+            scp @sshOpts "desktop-agent/dist/latest.json" "$($env:FRONTEND_HOST):$($env:FRONTEND_DOWNLOAD_DIR)/latest.json.tmp"
+            ssh @sshCmdOpts $env:FRONTEND_HOST "mv -f '$env:FRONTEND_DOWNLOAD_DIR/chief-agent.exe.tmp' '$env:FRONTEND_DOWNLOAD_DIR/chief-agent.exe' && mv -f '$env:FRONTEND_DOWNLOAD_DIR/latest.json.tmp' '$env:FRONTEND_DOWNLOAD_DIR/latest.json'"
+            Write-Host "Synced latest chief-agent.exe to $($env:FRONTEND_HOST):$($env:FRONTEND_DOWNLOAD_DIR)/"
+          } finally {
+            Remove-Item $keyPath -Force -ErrorAction SilentlyContinue
+          }
