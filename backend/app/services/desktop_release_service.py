@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -17,12 +18,16 @@ import httpx
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.storage import storage_service
 
 logger = get_logger(__name__)
 
 _CACHE_ROOT = Path(tempfile.gettempdir()) / "chief-agent-release-cache"
+_LATEST_EXE_KEY = "desktop-agent/latest/chief-agent.exe"
+_LATEST_META_KEY = "desktop-agent/latest/latest.json"
 _VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
 _TAG_VER_RE = re.compile(r"^(?:desktop-)?v?(\d+\.\d+\.\d+)$", re.IGNORECASE)
+_bg_sync_tasks: set[asyncio.Task[None]] = set()
 
 
 @dataclass
@@ -35,9 +40,10 @@ class DesktopReleaseInfo:
     sha256: str = ""
     published_at: str | None = None
     notes: str = ""
-    source: str = "none"  # github | local | none
+    source: str = "none"  # oss | github | storage | local | none
     asset_api_url: str = ""
     browser_download_url: str = ""
+    direct_public_url: str = ""
     local_path: str = ""
 
 
@@ -211,8 +217,142 @@ async def _fetch_github_latest_release() -> DesktopReleaseInfo | None:
         return None
 
 
+def _derive_meta_url_from_public(public_url: str) -> str:
+    cleaned = public_url.strip().split("?", maxsplit=1)[0]
+    if "/" not in cleaned:
+        return ""
+    return f"{cleaned.rsplit('/', maxsplit=1)[0]}/latest.json"
+
+
+def _apply_mirror_prefix(url: str) -> str:
+    prefix = settings.desktop_release_mirror_prefix.strip()
+    if not prefix or not url:
+        return url
+    if url.startswith(prefix):
+        return url
+    if not prefix.endswith("/"):
+        prefix = f"{prefix}/"
+    return f"{prefix}{url}"
+
+
+async def _fetch_oss_latest_release() -> DesktopReleaseInfo | None:
+    """优先从独立 OSS/CDN/R2 直链读取 latest.json 与固定最新版 exe（免走 SSH 隧道）。"""
+    public_url = settings.desktop_release_public_url.strip()
+    meta_url = settings.desktop_release_meta_url.strip() or (
+        _derive_meta_url_from_public(public_url) if public_url else ""
+    )
+    if not public_url and not meta_url:
+        return None
+
+    try:
+        if meta_url:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                resp = await client.get(meta_url, params={"_t": int(time.time())})
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("version"):
+                        ver = str(data["version"]).strip()
+                        return DesktopReleaseInfo(
+                            available=True,
+                            version=ver,
+                            tag=str(data.get("tag") or f"desktop-v{ver}").strip(),
+                            filename=str(data.get("filename") or "chief-agent.exe").strip(),
+                            size_bytes=int(data.get("size_bytes") or 0),
+                            sha256=str(data.get("sha256") or "").strip(),
+                            published_at=str(data.get("published_at") or "") or None,
+                            notes=str(data.get("notes") or "")[:300],
+                            source="oss",
+                            browser_download_url=public_url,
+                            direct_public_url=public_url,
+                        )
+    except Exception as exc:
+        logger.warning("desktop_release_oss_meta_failed", error=str(exc))
+
+    if public_url:
+        return DesktopReleaseInfo(
+            available=True,
+            version="latest",
+            tag="latest",
+            filename="chief-agent.exe",
+            source="oss",
+            browser_download_url=public_url,
+            direct_public_url=public_url,
+        )
+    return None
+
+
+async def _fetch_storage_latest_release() -> DesktopReleaseInfo | None:
+    """从内置 S3/MinIO 对象存储的固定 latest.json 兜底读取最新版本信息。"""
+    if not settings.desktop_release_sync_storage:
+        return None
+    try:
+        raw = await storage_service.download_bytes(_LATEST_META_KEY)
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, dict) and data.get("version"):
+            ver = str(data["version"]).strip()
+            return DesktopReleaseInfo(
+                available=True,
+                version=ver,
+                tag=str(data.get("tag") or f"desktop-v{ver}").strip(),
+                filename=str(data.get("filename") or "chief-agent.exe").strip(),
+                size_bytes=int(data.get("size_bytes") or 0),
+                sha256=str(data.get("sha256") or "").strip(),
+                published_at=str(data.get("published_at") or "") or None,
+                notes=str(data.get("notes") or "")[:300],
+                source="storage",
+            )
+    except Exception:
+        return None
+    return None
+
+
+async def _sync_latest_to_object_storage(info: DesktopReleaseInfo, file_path: Path) -> None:
+    """覆盖写入固定对象键，确保对象存储里永远只存最新 1 个版本。"""
+    if not settings.desktop_release_sync_storage:
+        return
+    try:
+        await storage_service.put_file_at_key(
+            object_key=_LATEST_EXE_KEY,
+            file_path=file_path,
+            content_type="application/octet-stream",
+        )
+        meta_bytes = json.dumps(
+            {
+                "version": info.version,
+                "tag": info.tag,
+                "filename": info.filename or "chief-agent.exe",
+                "size_bytes": file_path.stat().st_size,
+                "sha256": info.sha256,
+                "published_at": info.published_at,
+                "notes": info.notes,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ).encode("utf-8")
+        await storage_service.put_bytes_at_key(
+            object_key=_LATEST_META_KEY,
+            data=meta_bytes,
+            content_type="application/json; charset=utf-8",
+        )
+        logger.info("desktop_release_synced_to_storage", key=_LATEST_EXE_KEY, tag=info.tag)
+    except Exception as exc:
+        logger.warning("desktop_release_storage_sync_failed", error=str(exc))
+
+
+def _schedule_storage_sync(info: DesktopReleaseInfo, file_path: Path) -> None:
+    if not settings.desktop_release_sync_storage or info.source == "storage":
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(_sync_latest_to_object_storage(info, file_path))
+        _bg_sync_tasks.add(task)
+        task.add_done_callback(_bg_sync_tasks.discard)
+    except RuntimeError:
+        pass
+
+
 async def get_latest_desktop_release(*, force_refresh: bool = False) -> DesktopReleaseInfo:
-    """获取最新桌面端版本元数据（带内存 TTL 缓存；GitHub 无发版时自动兼容本地构建包）。"""
+    """获取最新桌面端版本元数据（优先 OSS/CDN → GitHub Release → 内置对象存储 → 本地构建）。"""
     global _meta_cache
     now = time.monotonic()
     ttl = max(30, int(settings.desktop_release_cache_ttl_seconds))
@@ -224,7 +364,11 @@ async def get_latest_desktop_release(*, force_refresh: bool = False) -> DesktopR
         if not force_refresh and _meta_cache is not None and (now - _meta_cache[0]) < ttl:
             return _meta_cache[1]
 
-        info = await _fetch_github_latest_release()
+        info = await _fetch_oss_latest_release()
+        if info is None or not info.available:
+            info = await _fetch_github_latest_release()
+        if info is None or not info.available:
+            info = await _fetch_storage_latest_release()
         if info is None or not info.available:
             info = _try_local_fallback()
 
@@ -264,6 +408,13 @@ def get_cached_release_exe(info: DesktopReleaseInfo) -> Path | None:
 
 
 def _resolve_download_target(info: DesktopReleaseInfo) -> tuple[str, dict[str, str]]:
+    if info.direct_public_url:
+        return info.direct_public_url, {"User-Agent": "Dongshi-Assistant-ReleaseProxy/1.0"}
+    mirror = settings.desktop_release_mirror_prefix.strip()
+    if mirror and info.browser_download_url:
+        return _apply_mirror_prefix(info.browser_download_url), {
+            "User-Agent": "Dongshi-Assistant-ReleaseProxy/1.0"
+        }
     has_token = bool((settings.desktop_release_github_token or settings.github_token).strip())
     if has_token and info.asset_api_url:
         return info.asset_api_url, _github_headers("application/octet-stream")
@@ -307,6 +458,7 @@ async def stream_and_cache_release_exe(info: DesktopReleaseInfo) -> AsyncGenerat
 
         os.replace(part_file, target_file)
         _prune_old_cached_releases(safe_tag)
+        _schedule_storage_sync(info, target_file)
         completed = True
         logger.info(
             "desktop_release_cached",

@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
@@ -287,13 +287,24 @@ async def get_latest_desktop_agent_release(
 
 
 @router.get("/devices/agent/download", response_model=None)
-async def download_desktop_agent_exe() -> FileResponse | StreamingResponse:
-    """同源直链流式下载最新 chief-agent.exe（命中缓存秒下；未缓存时边拉边吐，实时反馈进度）。"""
+async def download_desktop_agent_exe() -> FileResponse | RedirectResponse | StreamingResponse:
+    """高速下载最新 chief-agent.exe：优先 302 跳转 OSS/CDN 直链；其次本地缓存秒下；未缓存时边拉边吐。"""
     info = await get_latest_desktop_release()
     if not info.available:
         raise HTTPException(
             status_code=404,
             detail="暂未检测到已发布的桌面端安装包，请先推送到 master 触发 GitHub Action 打包。",
+        )
+
+    # 若配置了独立 OSS/CDN/R2 最新版直链，直接 302 重定向绕开 SSH 隧道与服务器出口限速
+    if info.direct_public_url:
+        return RedirectResponse(
+            url=info.direct_public_url,
+            status_code=status.HTTP_302_FOUND,
+            headers={
+                "X-Agent-Version": info.version,
+                "Cache-Control": "no-cache",
+            },
         )
 
     filename = info.filename or "chief-agent.exe"

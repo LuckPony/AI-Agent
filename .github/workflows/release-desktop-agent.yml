@@ -177,3 +177,45 @@ jobs:
             --target "${{ github.sha }}" `
             --title "Chief Desktop Agent v$env:NEXT_VERSION" `
             --notes-file "$notesFile"
+
+      - name: Upload latest build to S3/OSS/R2 (overwrite latest only)
+        if: env.OSS_ENDPOINT != '' && env.OSS_BUCKET != '' && env.OSS_ACCESS_KEY_ID != '' && env.OSS_SECRET_ACCESS_KEY != ''
+        env:
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_SECRET_ACCESS_KEY: ${{ secrets.OSS_SECRET_ACCESS_KEY }}
+          OSS_REGION: ${{ secrets.OSS_REGION || 'us-east-1' }}
+          OSS_PREFIX: ${{ secrets.OSS_PREFIX || 'desktop-agent' }}
+        run: |
+          $py = @'
+          import os, pathlib
+          from urllib.parse import urlparse
+          from minio import Minio
+
+          raw_ep = os.environ["OSS_ENDPOINT"].strip()
+          parsed = urlparse(raw_ep if "://" in raw_ep else f"https://{raw_ep}")
+          secure = parsed.scheme != "http"
+          endpoint = parsed.netloc or parsed.path.strip("/")
+          bucket = os.environ["OSS_BUCKET"].strip()
+          prefix = os.environ.get("OSS_PREFIX", "desktop-agent").strip().strip("/") or "desktop-agent"
+
+          client = Minio(
+              endpoint=endpoint,
+              access_key=os.environ["OSS_ACCESS_KEY_ID"].strip(),
+              secret_key=os.environ["OSS_SECRET_ACCESS_KEY"].strip(),
+              secure=secure,
+              region=os.environ.get("OSS_REGION", "us-east-1").strip() or "us-east-1",
+          )
+
+          exe = pathlib.Path("desktop-agent/dist/chief-agent.exe")
+          meta = pathlib.Path("desktop-agent/dist/latest.json")
+          exe_key = f"{prefix}/latest/chief-agent.exe"
+          meta_key = f"{prefix}/latest/latest.json"
+
+          # Always overwrite the fixed latest/ keys so storage keeps strictly 1 version.
+          client.fput_object(bucket, exe_key, str(exe), content_type="application/octet-stream")
+          client.fput_object(bucket, meta_key, str(meta), content_type="application/json; charset=utf-8")
+          print(f"Uploaded latest build cleanly: s3://{bucket}/{exe_key} and {meta_key}")
+          '@
+          uv run --no-project --with minio python -c $py

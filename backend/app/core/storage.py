@@ -22,6 +22,20 @@ class StorageService(Protocol):
         filename: str | None = None,
         prefix: str = "uploads",
     ) -> str: ...
+    async def put_bytes_at_key(
+        self,
+        *,
+        object_key: str,
+        data: bytes,
+        content_type: str,
+    ) -> str: ...
+    async def put_file_at_key(
+        self,
+        *,
+        object_key: str,
+        file_path: Path,
+        content_type: str,
+    ) -> str: ...
     async def download_bytes(self, object_key: str) -> bytes: ...
     async def presign_get_url(self, object_key: str, expires_seconds: int = 3600) -> str: ...
     async def check_health(self) -> bool: ...
@@ -82,6 +96,37 @@ class MinIOStorageService:
         ext = Path(filename or "file.bin").suffix.lower() or ".bin"
         object_key = f"{prefix}/{uuid.uuid4().hex}{ext}"
         await asyncio.to_thread(self._upload_sync, object_key, data, content_type)
+        return object_key
+
+    async def put_bytes_at_key(
+        self,
+        *,
+        object_key: str,
+        data: bytes,
+        content_type: str,
+    ) -> str:
+        """按固定键覆盖写入对象（例如仅保留最新版本的桌面端安装包，不堆积历史文件）。"""
+        await asyncio.to_thread(self._upload_sync, object_key, data, content_type)
+        return object_key
+
+    def _put_file_sync(self, object_key: str, file_path: Path, content_type: str) -> None:
+        self._ensure_bucket_sync()
+        self._client.fput_object(
+            bucket_name=self._bucket,
+            object_name=object_key,
+            file_path=str(file_path),
+            content_type=content_type,
+        )
+
+    async def put_file_at_key(
+        self,
+        *,
+        object_key: str,
+        file_path: Path,
+        content_type: str,
+    ) -> str:
+        """流式按固定键覆盖上传本地文件（低内存占用）。"""
+        await asyncio.to_thread(self._put_file_sync, object_key, file_path, content_type)
         return object_key
 
     def _download_sync(self, object_key: str) -> bytes:

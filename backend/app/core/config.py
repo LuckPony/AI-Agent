@@ -63,10 +63,14 @@ class Settings(BaseSettings):
     device_default_log_alias: str = ""
     sunlogin_exe_path: str = ""
 
-    # 桌面端自动发版与一键直链下载配置（对接 GitHub Actions Release）
+    # 桌面端自动发版与高速下载配置（支持 OSS/R2/CDN 直链或 GitHub 镜像加速，仅保留最新版本）
     desktop_release_repo: str = "LuckPony/AI-Agent"
     desktop_release_github_token: str = ""
     desktop_release_cache_ttl_seconds: int = 180
+    desktop_release_public_url: str = ""
+    desktop_release_meta_url: str = ""
+    desktop_release_mirror_prefix: str = ""
+    desktop_release_sync_storage: bool = True
 
     # V4 个人带宽容量（Capacity）阈值配置
     daily_capacity_minutes: int = 480
