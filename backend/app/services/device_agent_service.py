@@ -5,9 +5,10 @@ import hashlib
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import quote
 
+import jwt
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
@@ -302,12 +303,55 @@ def _safe_owner_prefix(owner_username: str) -> str:
     return hashlib.sha256(owner_username.encode("utf-8")).hexdigest()[:16]
 
 
+def build_temp_file_download_token(
+    *,
+    object_key: str,
+    filename: str,
+    mime_type: str,
+    owner_username: str,
+    expires_minutes: int = 15,
+) -> str:
+    now = datetime.now(UTC)
+    payload = {
+        "purpose": "device_temp_file",
+        "key": object_key,
+        "filename": filename,
+        "mime_type": mime_type,
+        "owner": owner_username,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=expires_minutes)).timestamp()),
+    }
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+
+
+def parse_temp_file_download_token(token: str) -> dict[str, str] | None:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+        )
+    except jwt.InvalidTokenError:
+        return None
+    if payload.get("purpose") != "device_temp_file":
+        return None
+    key = str(payload.get("key") or "")
+    if not key.startswith("tmp-files/") or ".." in key:
+        return None
+    return {
+        "key": key,
+        "filename": str(payload.get("filename") or "file.bin"),
+        "mime_type": str(payload.get("mime_type") or "application/octet-stream"),
+        "owner": str(payload.get("owner") or ""),
+    }
+
+
 async def enrich_device_transfer_result(
     *,
     owner_username: str,
     res: dict[str, Any],
 ) -> dict[str, Any]:
-    """将截屏或回传文件的 Base64 转为短期预签名临时 URL（10~15 分钟自动过期销毁），避免 SSE/状态膨胀。"""
+    """截屏直接走内存 data URL（不落盘不依赖 MinIO 公网反代）；文件经同源 /api/ 短期签名接口下载。"""
     if not res.get("ok"):
         return res
     tool = str(res.get("tool") or "")
@@ -320,24 +364,10 @@ async def enrich_device_transfer_result(
     if tool == DeviceRpcToolEnum.CAPTURE_SCREENSHOT.value:
         b64 = str(data.pop("image_base64", "") or "")
         if b64:
-            raw_bytes = base64.b64decode(b64)
             mime = str(data.get("mime_type") or "image/jpeg")
             data["expires_minutes"] = 10
-            try:
-                key = f"tmp-screenshots/{owner_hash}/{uuid.uuid4().hex}.jpg"
-                await storage_service.put_bytes_at_key(
-                    object_key=key,
-                    data=raw_bytes,
-                    content_type=mime,
-                )
-                data["image_url"] = await storage_service.presign_get_url(
-                    key, expires_seconds=600
-                )
-                data["storage_temp"] = True
-            except Exception as exc:
-                logger.warning("screenshot_temp_upload_fallback", error=str(exc))
-                data["image_url"] = f"data:{mime};base64,{b64}"
-                data["storage_temp"] = False
+            data["image_url"] = f"data:{mime};base64,{b64}"
+            data["storage_temp"] = False
         res = {**res, "data": data}
         return res
 
@@ -355,14 +385,16 @@ async def enrich_device_transfer_result(
                 data=raw_bytes,
                 content_type=mime,
             )
-            encoded_name = quote(filename)
-            data["download_url"] = await storage_service.presign_get_url(
-                key,
-                expires_seconds=900,
-                response_headers={
-                    "response-content-disposition": f"attachment; filename*=UTF-8''{encoded_name}"
-                },
+            dl_token = build_temp_file_download_token(
+                object_key=key,
+                filename=filename,
+                mime_type=mime,
+                owner_username=owner_username,
+                expires_minutes=15,
             )
+            base_url = settings.frontend_base_url.strip().rstrip("/")
+            rel_path = f"/api/devices/transfer/download?token={dl_token}"
+            data["download_url"] = f"{base_url}{rel_path}" if base_url else rel_path
         res = {**res, "data": data}
         return res
 

@@ -3,16 +3,18 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.calendar_anchor import get_now
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.security import get_current_user
+from app.core.storage import storage_service
 from app.repositories.device_repo import DeviceRepository
 from app.repositories.event_repo import EventRepository
 from app.repositories.ledger_repo import LedgerRepository, build_event_snapshot
@@ -46,7 +48,10 @@ from app.services.desktop_release_service import (
     get_latest_desktop_release,
     stream_and_cache_release_exe,
 )
-from app.services.device_agent_service import enrich_device_transfer_result
+from app.services.device_agent_service import (
+    enrich_device_transfer_result,
+    parse_temp_file_download_token,
+)
 from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
@@ -265,6 +270,36 @@ async def call_my_device_rpc(
 
 
 # ===================== 2.5 桌面端安装包直链下载与一键自动更新 =====================
+
+
+@router.get("/devices/transfer/download")
+async def download_temp_transferred_file(
+    token: str = Query(..., min_length=16),
+) -> Response:
+    """经同源 /api/ 下载电脑回传的临时文件（15 分钟签名过期，绕开 MinIO 公网反代）。"""
+    meta = parse_temp_file_download_token(token)
+    if meta is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="下载链接已过期或无效，请在电脑端重新发送。",
+        )
+    try:
+        raw = await storage_service.download_bytes(meta["key"])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="临时文件已过期清理或不存在，请重新从电脑获取。",
+        ) from exc
+
+    encoded_name = quote(meta["filename"])
+    return Response(
+        content=raw,
+        media_type=meta["mime_type"],
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/devices/agent/latest", response_model=DesktopAgentReleaseResponse)

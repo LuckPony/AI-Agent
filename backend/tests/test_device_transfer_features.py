@@ -38,13 +38,8 @@ def test_future_schedule_with_screenshot_keyword_is_not_hijacked() -> None:
     assert is_device_file_or_control_intent("下周一要把周报发给我导师") is False
 
 
-async def test_enrich_screenshot_uploads_and_strips_base64(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_enrich_screenshot_inline_data_url_no_storage() -> None:
     fake_jpg = b"\xff\xd8\xff\xe0TESTJPEG"
-    mock_put = AsyncMock(return_value="tmp-screenshots/x/a.jpg")
-    mock_presign = AsyncMock(return_value="https://assistance.mianba.vip/chief-of-staff-media/tmp.jpg")
-    monkeypatch.setattr("app.services.device_agent_service.storage_service.put_bytes_at_key", mock_put)
-    monkeypatch.setattr("app.services.device_agent_service.storage_service.presign_get_url", mock_presign)
-
     res = {
         "device_name": "办公电脑",
         "tool": "capture_screenshot",
@@ -59,42 +54,19 @@ async def test_enrich_screenshot_uploads_and_strips_base64(monkeypatch: pytest.M
     }
     enriched = await enrich_device_transfer_result(owner_username="alice", res=res)
     assert "image_base64" not in enriched["data"]
-    assert enriched["data"]["image_url"].startswith("https://assistance.mianba.vip/")
+    assert enriched["data"]["image_url"].startswith("data:image/jpeg;base64,")
+    assert enriched["data"]["storage_temp"] is False
     assert enriched["data"]["expires_minutes"] == 10
-    mock_put.assert_awaited_once()
     reply = format_device_action_reply(enriched)
     assert "1440×810" in reply
 
 
-async def test_enrich_screenshot_falls_back_to_data_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_jpg = b"\xff\xd8\xff\xe0FALLBACK"
-    mock_put = AsyncMock(side_effect=RuntimeError("minio offline"))
-    monkeypatch.setattr("app.services.device_agent_service.storage_service.put_bytes_at_key", mock_put)
+async def test_enrich_send_file_uses_api_signed_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.device_agent_service import parse_temp_file_download_token
 
-    res = {
-        "device_name": "办公电脑",
-        "tool": "capture_screenshot",
-        "ok": True,
-        "data": {
-            "mime_type": "image/jpeg",
-            "width": 1280,
-            "height": 720,
-            "size_bytes": len(fake_jpg),
-            "image_base64": base64.b64encode(fake_jpg).decode("ascii"),
-        },
-    }
-    enriched = await enrich_device_transfer_result(owner_username="alice", res=res)
-    assert "image_base64" not in enriched["data"]
-    assert enriched["data"]["image_url"].startswith("data:image/jpeg;base64,")
-    assert enriched["data"]["storage_temp"] is False
-
-
-async def test_enrich_send_file_uploads_with_utf8_filename(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = b"%PDF-1.4 sample"
     mock_put = AsyncMock(return_value="tmp-files/x/doc.pdf")
-    mock_presign = AsyncMock(return_value="https://assistance.mianba.vip/chief-of-staff-media/doc.pdf")
     monkeypatch.setattr("app.services.device_agent_service.storage_service.put_bytes_at_key", mock_put)
-    monkeypatch.setattr("app.services.device_agent_service.storage_service.presign_get_url", mock_presign)
 
     res = {
         "device_name": "办公电脑",
@@ -109,9 +81,14 @@ async def test_enrich_send_file_uploads_with_utf8_filename(monkeypatch: pytest.M
     }
     enriched = await enrich_device_transfer_result(owner_username="alice", res=res)
     assert "content_base64" not in enriched["data"]
-    assert enriched["data"]["download_url"].startswith("https://")
+    dl_url = enriched["data"]["download_url"]
+    assert "/api/devices/transfer/download?token=" in dl_url
     assert enriched["data"]["expires_minutes"] == 15
-    assert "UTF-8''" in mock_presign.call_args.kwargs["response_headers"]["response-content-disposition"]
+    token = dl_url.split("token=", 1)[1]
+    meta = parse_temp_file_download_token(token)
+    assert meta is not None
+    assert meta["filename"] == "本周周报.pdf"
+    assert meta["owner"] == "alice"
     assert "本周周报.pdf" in format_device_action_reply(enriched)
 
 

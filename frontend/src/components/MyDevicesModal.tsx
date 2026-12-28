@@ -76,6 +76,7 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, DeviceActionFeedback>>({});
   const [screenshotMap, setScreenshotMap] = useState<Record<string, string>>({});
+  const [zoomScreenshot, setZoomScreenshot] = useState<string | null>(null);
   const [clipInputDevId, setClipInputDevId] = useState<string | null>(null);
   const [clipTextDraft, setClipTextDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -696,14 +697,13 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
                   )}
 
                   {screenshotMap[dev.id] && (
-                    <div className="mt-2.5 overflow-hidden rounded-xl border border-slate-200 bg-black">
-                      <a href={screenshotMap[dev.id]} target="_blank" rel="noreferrer">
-                        <img
-                          src={screenshotMap[dev.id]}
-                          alt="电脑实时截图"
-                          className="max-h-44 w-full object-contain"
-                        />
-                      </a>
+                    <div className="mt-2.5 overflow-hidden rounded-xl border border-slate-200 bg-slate-900">
+                      <img
+                        src={screenshotMap[dev.id]}
+                        alt="电脑实时截图"
+                        onClick={() => setZoomScreenshot(screenshotMap[dev.id])}
+                        className="max-h-48 w-full cursor-zoom-in object-contain"
+                      />
                     </div>
                   )}
 
@@ -901,6 +901,27 @@ export function MyDevicesModal({ open, onClose, onChanged }: MyDevicesModalProps
           </div>
         </div>
       </div>
+
+      {zoomScreenshot && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-3"
+          onClick={() => setZoomScreenshot(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomScreenshot(null)}
+            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={zoomScreenshot}
+            alt="电脑实时截图放大"
+            className="max-h-full max-w-full rounded-lg object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }

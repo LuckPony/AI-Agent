@@ -108,7 +108,7 @@ async def _drive_graph_stream(
                     weekly_plan_payload = node_output.get("weekly_plan_payload")
                 elif node_name == "device_probe_node":
                     probe = node_output.get("device_probe_payload")
-                    if isinstance(probe, dict) and probe.get("mode") == "probe":
+                    if isinstance(probe, dict) and probe.get("mode") in {"probe", "transfer"}:
                         device_probe_payload = probe
                 elif node_name == "analytics_node":
                     analytics_payload = node_output.get("analytics_payload")
