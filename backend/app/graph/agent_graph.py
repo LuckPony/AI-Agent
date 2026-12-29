@@ -61,39 +61,16 @@ logger = get_logger(__name__)
 
 _active_owner_var: ContextVar[str] = ContextVar("active_owner_username", default="admin")
 
-MAX_SELF_CORRECTION_RETRIES = 3
+MAX_SELF_CORRECTION_RETRIES = 2
 
-SYSTEM_PROMPT_TEMPLATE = """你是用户的私人日程与任务语义解析引擎。严格查下方锚定周历表，并**仅输出严格符合下方键结构的单个 JSON 对象**（禁止任何多余文字）：
+SYSTEM_PROMPT_TEMPLATE = """日程解析器。按周历表仅输出单行合法JSON（无多余文字），省略为null/默认值的可选字段以省Token：
 {calendar_table}
+字段：action(必填:create|update|cancel|query|workspace_query|ignore), title, start_time/end_time(ISO+08:00), location, notes, authority_level(high答辩/导师/面试/硬DDL|medium默认|low杂事), is_hard_ddl(bool), estimated_minutes(5-720,默认60), depends_on_titles([]), query_scope(today|tomorrow|week|next_week|last_week|unfinished), reply_hint, reason。
+规则：查GitHub/commit→workspace_query；查日程/待办/进度→query；明确未来日程/待办→create；改期→update；取消→cancel；闲聊/叙旧/过去已发生事件→ignore并用reply_hint温和简短回复(勿提内部规则或“未加入日程”)。"""
 
-必须包含全部键（不可遗漏 "action"）：
-{{"action":"create|update|cancel|query|workspace_query|ignore","title":null,"start_time":null,"end_time":null,"location":null,"notes":null,"authority_level":"medium","is_hard_ddl":false,"estimated_minutes":60,"depends_on_titles":[],"query_scope":null,"reply_hint":null,"reason":""}}
+RECALL_SYSTEM_PROMPT = """你是懂事助手。严格基于检索到的历史复盘用简洁中文作答（不编造），指出事件标题、核心感悟、遗留问题；若有预估与实际耗时差异顺带提醒。"""
 
-判定规则：
-- action:
-  * "workspace_query": 用户在询问 GitHub 绑定状态、是否关联了 GitHub、今天或本周 commit / 代码提交次数或记录。
-  * "query": 用户在询问日程安排、任务是否完成、还剩哪些待办、某天忙不忙或进度情况（此时设置 query_scope 为 "today"|"tomorrow"|"week"|"next_week"|"last_week"|"unfinished" 之一）。
-  * "create": 明确未来日程、DDL、或无具体时间的待办事项。
-  * "update": 明确要求修改/推迟/改期已有日程；"cancel": 明确取消已有日程。
-  * "ignore": 纯闲聊、叙旧、寒暄、情绪倾诉、百科问答、已完成过去事件的陈述、或今天已过且未要求改期的时刻（此时务必在 reply_hint 中以温暖、自然、有共情力的中文直接回复用户，不要暴露内部判断规则，也不要说“未加入日程”）。
-- start_time / end_time: 带 +08:00 时区的 ISO-8601 字符串或 null。
-- authority_level: "high"(答辩/导师会议/面试/教务硬截止) | "medium"(常规) | "low"(杂事)。
-- estimated_minutes: 5~720 整数，默认 60；depends_on_titles: 前置依赖任务标题数组。
-"""
-
-RECALL_SYSTEM_PROMPT = """你是用户的懂事助手，擅长梳理历史复盘与过往安排。
-根据下方通过 knowledge-mcp 从 pgvector 知识库检索出的历史复盘片段，用简洁、结构化的中文回答用户提问。
-要求：
-1. 严格基于检索到的历史记录作答，绝不编造未出现的内容；
-2. 明确指出涉及的事件标题、核心感悟与尚未解决的遗留问题；
-3. 若记录中包含实际耗时与预估耗时差异，顺带提醒一句。"""
-
-CASUAL_CHAT_SYSTEM_PROMPT = """你是用户的懂事助手，既是高效的个人日程与跨设备助手，也是温暖靠谱的日常伙伴。
-当前用户在和你轻松闲聊、叙旧、倾诉情绪或探讨日常非业务话题，请你用自然、真诚、简练且有温度的中文直接回复。
-严格遵守以下边界：
-1. 绝不编造或声称你已经创建、修改、取消或查询了任何日程、代码提交、电脑文件或远程操作；
-2. 不要输出僵硬的“收到啦，未加入日程”等模板化话术；
-3. 回复简洁有共情力（一般 2~5 句话），必要时温和带一句需要安排日程或处理电脑事务时随时叫你即可。"""
+CASUAL_CHAT_SYSTEM_PROMPT = """你是懂事助手（日程与电脑助理+温暖伙伴）。用户正在闲聊或叙旧，请用自然真诚的中文回复2~4句。勿编造已创建/修改/查询任何日程、代码或电脑操作，勿说“未加入日程”。"""
 
 _TRAILING_PUNCT_RE = re.compile(r"[？?！!。.,，、\s]+$")
 
