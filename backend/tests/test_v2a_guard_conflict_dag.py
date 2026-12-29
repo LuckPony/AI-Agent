@@ -128,7 +128,8 @@ async def test_time_conflict_triggers_interrupt_and_resumes_parallel(monkeypatch
     async def fake_lookup(_h: str):
         return None
 
-    async def fake_invoke(_messages):
+    async def fake_invoke(_messages, fast: bool = False):
+        _ = fast
         return SimpleNamespace(
             content=json.dumps(
                 {
@@ -232,7 +233,8 @@ async def test_scope_guard_blocks_high_authority_update(monkeypatch) -> None:
     async def fake_lookup(_h: str):
         return None
 
-    async def fake_invoke(_messages):
+    async def fake_invoke(_messages, fast: bool = False):
+        _ = fast
         return SimpleNamespace(
             content=json.dumps(
                 {

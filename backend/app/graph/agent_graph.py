@@ -244,6 +244,7 @@ def _get_llm(fast: bool = False) -> ChatOpenAI:
         api_key=SecretStr(settings.llm_api_key),
         model=settings.llm_fast_model if fast else settings.llm_model,
         temperature=0.0 if fast else settings.llm_temperature,
+        max_completion_tokens=280 if fast else 380,
     )
 
 
@@ -1221,7 +1222,11 @@ async def parse_node(state: AgentState) -> AgentState:
     else:
         human_msg = HumanMessage(content=prompt_text)
 
-    response = await _invoke_llm([SystemMessage(content=system_prompt), human_msg])
+    # 纯文本日程解析走轻量 LLM_FAST_MODEL，仅带图多模态请求使用主模型
+    response = await _invoke_llm(
+        [SystemMessage(content=system_prompt), human_msg],
+        fast=not bool(image_base64),
+    )
     raw_content = (
         response.content
         if isinstance(response.content, str)
