@@ -19,14 +19,7 @@ from app.services.mcp_client import mcp_client
 
 logger = get_logger(__name__)
 
-BRIEFING_SYSTEM_PROMPT = """你是用户的私人日程助理。
-请在重要日程开始前，根据以下信息整理一张简洁易读的「会前提醒」（不超过 200 字，使用简洁要点列表）：
-1. 上次复盘与待核对事项（提醒别漏掉）；
-2. 近期相关进展（代码或文档改动，没有则写“暂无”）；
-3. 时间与耗时提醒（若有改期或上次超时，用自然中文提示注意留足时间）。
-严格要求：
-- 仅依据输入事实作答，严禁编造；
-- 严禁出现任何英文状态码或内部开发术语（如 pending、done、v2、reflect、MCP、pgvector、账本版本号等），全部转化为自然亲民的中文表达。"""
+BRIEFING_SYSTEM_PROMPT = """你是日程助理。按输入整理简短「会前提醒」（≤180字要点）：1.上次复盘与待核对项；2.近期代码/文档进展（无则写暂无）；3.时间与耗时提醒。仅依据事实，禁用英文状态码或内部开发术语。"""
 
 
 def build_fallback_briefing_markdown(
@@ -154,6 +147,7 @@ async def generate_pre_meeting_briefing(
                 api_key=SecretStr(settings.llm_api_key),
                 model=settings.llm_fast_model,
                 temperature=0.2,
+                max_completion_tokens=300,
             )
             resp = await llm.ainvoke(
                 [SystemMessage(content=BRIEFING_SYSTEM_PROMPT), HumanMessage(content=prompt)]

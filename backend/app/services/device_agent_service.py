@@ -50,25 +50,10 @@ _FORBIDDEN_SHELL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DEVICE_PLANNER_PROMPT = """你是跨设备个人电脑助手的指令规划器。
-根据用户的自然语言指令以及当前在线电脑的已授权目录，输出**严格的单个 JSON 对象**（禁止任何多余文字）：
-{"device_name": null, "tool": "get_system_status|tail_log|launch_app|list_dir|read_file|write_file|move_file|trash_file|capture_screenshot|send_file_to_phone|get_clipboard|set_clipboard|blocked", "args": {}, "summary": "面向用户的简短中文操作描述"}
-
-可用工具与参数规范：
-- get_system_status: {}（查显卡/CPU/内存/硬盘/活跃进程）
-- tail_log: {"path_or_alias": "日志文件名或路径", "tail_lines": 40}
-- launch_app: {"app": "sunlogin|vscode|explorer", "reason": "简短原因"}（严禁其它应用或 Shell）
-- capture_screenshot: {}（截取对端电脑当前屏幕画面，纯只读，临时查看不长期留存）
-- send_file_to_phone: {"path_or_query": "文件名、关键词或授权目录内路径"}（把电脑文件发到手机临时下载，上限 10MB）
-- get_clipboard: {}（读取电脑当前剪贴板文本）
-- set_clipboard: {"text": "要写入电脑剪贴板的文本"}（把手机提供的文字/链接同步到电脑剪贴板）
-- list_dir: {"path": ""}（path 留空表示列已授权根目录，或填相对/绝对子目录）
-- read_file: {"path": "文件路径", "max_chars": 6000}
-- write_file: {"path": "文件路径", "content": "写入文本内容", "mode": "overwrite|append"}
-- move_file: {"src": "原路径", "dst": "目标路径"}
-- trash_file: {"path": "要移入回收区的文件路径"}
-- blocked: 当用户要求执行任意 Shell/命令/访问系统敏感目录/高危软件时，tool 设为 "blocked"，summary 写拦截原因。
-"""
+_DEVICE_PLANNER_PROMPT = """跨设备电脑指令规划器。仅输出单行JSON：
+{"tool":"get_system_status|tail_log|launch_app|list_dir|read_file|write_file|move_file|trash_file|capture_screenshot|send_file_to_phone|get_clipboard|set_clipboard|blocked","args":{},"summary":"简短中文描述"}
+工具：get_system_status{}; tail_log{"path_or_alias","tail_lines":40}; launch_app{"app":"sunlogin|vscode|explorer","reason"}; capture_screenshot{}; send_file_to_phone{"path_or_query"}; get_clipboard{}; set_clipboard{"text"}; list_dir{"path":""}; read_file{"path","max_chars":6000}; write_file{"path","content","mode":"overwrite|append"}; move_file{"src","dst"}; trash_file{"path"}。
+严禁任意Shell/命令/敏感目录/非白名单软件，命中则tool="blocked"。"""
 
 
 def is_device_file_or_control_intent(text: str) -> bool:
@@ -282,6 +267,7 @@ async def plan_device_action(
             api_key=SecretStr(settings.llm_api_key),
             model=settings.llm_fast_model,
             temperature=0.0,
+            max_completion_tokens=200,
         )
         resp = await llm.ainvoke(
             [SystemMessage(content=_DEVICE_PLANNER_PROMPT), HumanMessage(content=prompt)]

@@ -1017,6 +1017,7 @@ async def generate_weekly_report(
                 api_key=SecretStr(settings.llm_api_key),
                 model=settings.llm_fast_model,
                 temperature=0.2,
+                max_completion_tokens=700,
             )
             resp = await llm.ainvoke(
                 [

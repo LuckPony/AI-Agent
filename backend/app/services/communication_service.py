@@ -12,12 +12,7 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 # 安全护栏：仅允许产出文本草稿，绝不挂载任何外部发信工具
-DRAFT_SYSTEM_PROMPT = """你是个人日程沟通文案助手。
-你的唯一职责是：根据日程变动情况，为用户起草一段礼貌、简洁、可直接复制发送给对方的中文沟通文案草稿（80~140字）。
-严格约束：
-1. 仅输出可直接发送的正文草稿，不要加多余标题或解释；
-2. 语气得体、客观诚恳、明确给出变更后的时间或协商请求；
-3. 你只负责起草文案，不能声称自己已经代发。"""
+DRAFT_SYSTEM_PROMPT = """日程沟通文案助手。仅输出可直接复制发送的礼貌中文草稿（80~140字，含变更时间或协商请求），不加标题解释，勿声称已代发。"""
 
 
 def build_fallback_draft(
@@ -60,6 +55,7 @@ async def generate_communication_draft(
             api_key=SecretStr(settings.llm_api_key),
             model=settings.llm_fast_model,
             temperature=0.3,
+            max_completion_tokens=260,
         )
         resp = await llm.ainvoke(
             [SystemMessage(content=DRAFT_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
