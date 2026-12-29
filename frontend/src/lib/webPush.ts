@@ -33,12 +33,29 @@ export function isPushSupported(): boolean {
 let inFlightSubscribe: Promise<boolean> | null = null;
 
 async function fetchServerVapidKey(): Promise<Uint8Array | null> {
-  const keyResp = await apiFetch("/api/notifications/vapid-public-key");
+  const keyResp = await apiFetch("/api/notifications/vapid-public-key", {
+    cache: "no-store",
+  });
   if (!keyResp.ok) return null;
   const keyData = (await keyResp.json()) as { public_key?: string };
   const publicKey = String(keyData.public_key || "").trim();
   if (!publicKey) return null;
   return urlBase64ToUint8Array(publicKey);
+}
+
+async function waitForServiceWorkerReady(timeoutMs = 5000): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (!existing) return null;
+    if (existing.active) return existing;
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+  } catch {
+    return null;
+  }
 }
 
 async function doEnsureWebPushSubscribed(): Promise<boolean> {
@@ -49,7 +66,8 @@ async function doEnsureWebPushSubscribed(): Promise<boolean> {
     const serverKey = await fetchServerVapidKey();
     if (!serverKey) return false;
 
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await waitForServiceWorkerReady();
+    if (!registration) return false;
     let subscription = await registration.pushManager.getSubscription();
 
     // 自动检测服务端 VAPID 公钥是否变化：若不一致则静默重签并重绑，杜绝更新后手动重绑与 400 VapidPkHashMismatch
@@ -115,7 +133,8 @@ export async function getWebPushBindingStatus(): Promise<WebPushBindingStatus> {
 
   try {
     const serverKey = await fetchServerVapidKey();
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await waitForServiceWorkerReady();
+    if (!registration) return "needs_resync";
     const subscription = await registration.pushManager.getSubscription();
     if (!subscription) return "needs_resync";
     if (serverKey && !sameByteArray(subscription.options.applicationServerKey, serverKey)) {
@@ -127,9 +146,30 @@ export async function getWebPushBindingStatus(): Promise<WebPushBindingStatus> {
   }
 }
 
-export async function sendServerPushTest(): Promise<number> {
+export interface PushTestReport {
+  sent_count: number;
+  subscription_count: number;
+  failed_count: number;
+  pruned_count: number;
+  vapid_key_prefix?: string;
+}
+
+export async function sendServerPushTestDetailed(): Promise<PushTestReport> {
   const resp = await apiFetch("/api/notifications/push-test", { method: "POST" });
-  if (!resp.ok) return 0;
-  const data = (await resp.json()) as { sent_count?: number };
-  return Number(data.sent_count || 0);
+  if (!resp.ok) {
+    return { sent_count: 0, subscription_count: 0, failed_count: 1, pruned_count: 0 };
+  }
+  const data = (await resp.json()) as Partial<PushTestReport>;
+  return {
+    sent_count: Number(data.sent_count || 0),
+    subscription_count: Number(data.subscription_count || 0),
+    failed_count: Number(data.failed_count || 0),
+    pruned_count: Number(data.pruned_count || 0),
+    vapid_key_prefix: data.vapid_key_prefix,
+  };
+}
+
+export async function sendServerPushTest(): Promise<number> {
+  const report = await sendServerPushTestDetailed();
+  return report.sent_count;
 }

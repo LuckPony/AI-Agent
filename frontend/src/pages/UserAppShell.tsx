@@ -44,19 +44,27 @@ import { UserWeeklyTab } from "./user/UserWeeklyTab";
 
 type UserTabKey = "chat" | "weekly" | "analytics" | "profile";
 
-async function dispatchBrowserNotification(title: string, body: string): Promise<void> {
+async function dispatchBrowserNotification(
+  title: string,
+  body: string,
+  tag = "dongshi-push"
+): Promise<void> {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
+  // 页面正在前台展示时消息卡片已实时渲染，避免与 Web Push 重复弹出两条系统横幅
+  if (document.visibilityState === "visible") return;
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg) {
       await reg.showNotification(title, {
         body: body.slice(0, 140),
-        tag: "chief-of-staff-push",
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        tag,
       });
       return;
     }
-    new Notification(title, { body: body.slice(0, 140) });
+    new Notification(title, { body: body.slice(0, 140), tag });
   } catch {
     // ignore browser notification failures
   }
@@ -354,6 +362,8 @@ export function UserAppShell() {
       controller.abort();
       controller = new AbortController();
       void subscribeNotifications(controller.signal, handleStatus, (notif) => {
+        const evObj = notif.payload?.event as { id?: string } | undefined;
+        const pushTag = `dongshi-${notif.event_type}-${evObj?.id || "push"}`;
         if (notif.event_type === "rollover" && notif.payload) {
           addMessage({
             id: crypto.randomUUID(),
@@ -361,7 +371,7 @@ export function UserAppShell() {
             content: `今日尚有未完成事项：\n${notif.body}`,
             rolloverCard: notif.payload as unknown as RolloverPayload,
           });
-          void dispatchBrowserNotification(notif.title || "晚间待办结转提醒", notif.body);
+          void dispatchBrowserNotification(notif.title || "晚间待办结转提醒", notif.body, pushTag);
         } else if (notif.event_type === "briefing" && notif.payload) {
           addMessage({
             id: crypto.randomUUID(),
@@ -369,7 +379,7 @@ export function UserAppShell() {
             content: notif.title,
             briefingCard: notif.payload as unknown as BriefingCardPayload,
           });
-          void dispatchBrowserNotification(notif.title, notif.body);
+          void dispatchBrowserNotification(notif.title, notif.body, pushTag);
         } else if (notif.event_type === "voice_transcribed" && notif.payload) {
           const jobId = String(notif.payload.job_id ?? "");
           const status = String(notif.payload.status ?? "");
@@ -384,7 +394,7 @@ export function UserAppShell() {
             content: `${notif.title}\n${notif.body}`,
             deviceProbe: attachedProbe ?? null,
           });
-          void dispatchBrowserNotification(notif.title, notif.body);
+          void dispatchBrowserNotification(notif.title, notif.body, pushTag);
         }
         queryClient.invalidateQueries({ queryKey: ["events"] });
         queryClient.invalidateQueries({ queryKey: ["weekly-plan"] });
