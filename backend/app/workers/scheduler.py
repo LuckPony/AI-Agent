@@ -40,6 +40,17 @@ async def scan_upcoming_reminders() -> int:
             time_str = (
                 ev.start_time.astimezone(get_local_tz()).strftime("%H:%M") if ev.start_time else ""
             )
+            mins_left = (
+                int(round((ev.start_time - now).total_seconds() / 60))
+                if ev.start_time is not None
+                else 10
+            )
+            if mins_left <= 0:
+                reminder_title = f"日程已到点：{ev.title}"
+            elif mins_left == 1:
+                reminder_title = f"即将开始提醒：{ev.title}"
+            else:
+                reminder_title = f"提前{mins_left}分钟提醒：{ev.title}"
             loc = f" · 地点：{ev.location}" if ev.location else ""
             body = f"将于 {time_str} 开始{loc}"
             payload: dict[str, Any] = {
@@ -86,13 +97,21 @@ async def scan_upcoming_reminders() -> int:
                         error=str(exc),
                     )
 
-            await notifier.dispatch(
+            dispatch_results = await notifier.dispatch(
                 event_type="reminder",
-                title=f"提前10分钟提醒：{ev.title}",
+                title=reminder_title,
                 body=body,
                 payload=payload,
                 target_user=ev.owner_username,
             )
+            if not dispatch_results.get("WebPushNotifier"):
+                logger.warning(
+                    "reminder_web_push_not_delivered",
+                    event_id=str(ev.id),
+                    target_user=ev.owner_username,
+                    title=ev.title,
+                    results=dispatch_results,
+                )
             await repo.mark_reminder_sent(ev, now)
             sent_count += 1
 

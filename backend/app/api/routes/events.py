@@ -89,6 +89,10 @@ async def update_event(
             raw_updates[k] = str(raw_updates[k].value)
 
     old_snapshot = build_event_snapshot(event)
+    # 修改开始时间后重置提醒与会前简报标记，确保改期后的日程仍能准时提醒
+    if "start_time" in raw_updates and raw_updates["start_time"] != event.start_time:
+        raw_updates["reminder_sent_at"] = None
+        raw_updates["briefing_sent_at"] = None
     updated = await event_repo.update_event_fields(event, raw_updates)
     await ledger_repo.append_version(
         event=updated,
