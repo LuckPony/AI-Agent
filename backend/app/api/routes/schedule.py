@@ -37,7 +37,7 @@ from app.services.calendar_service import (
     get_sunday_week_bounds,
 )
 from app.services.communication_service import generate_communication_draft
-from app.services.web_push_service import get_vapid_public_key, send_web_push_to_user
+from app.services.web_push_service import get_vapid_public_key, send_web_push_with_report
 from app.workers.scheduler import trigger_nightly_rollover
 
 router = APIRouter(prefix="/api", tags=["schedule-v3"])
@@ -308,8 +308,9 @@ async def create_communication_draft(
 
 
 @router.get("/notifications/vapid-public-key")
-async def get_push_vapid_public_key() -> dict[str, object]:
-    """返回 Web Push VAPID 公钥（用于浏览器 / 手机 PWA 订阅后台锁屏推送）。"""
+async def get_push_vapid_public_key(response: Response) -> dict[str, object]:
+    """返回 Web Push VAPID 公钥（禁用缓存，确保前端随时比对到最新公钥）。"""
+    response.headers["Cache-Control"] = "no-store, max-age=0"
     return {"public_key": get_vapid_public_key(), "configured": True}
 
 
@@ -317,14 +318,18 @@ async def get_push_vapid_public_key() -> dict[str, object]:
 async def test_web_push(
     current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    """通过服务端真实 Web Push 通道向当前用户已订阅的手机/浏览器发送一条验证推送。"""
-    sent = await send_web_push_to_user(
+    """通过服务端真实 Web Push 通道向当前用户已订阅的手机/浏览器发送验证推送并返回明细。"""
+    report = await send_web_push_with_report(
         target_user=current_user,
         title="懂事助手 · 后台推送测试",
         body="太棒了！锁屏或切到后台时，重要日程提醒也能准时弹到你的手机上。",
         event_type="test",
     )
-    return {"sent_count": sent}
+    pub = get_vapid_public_key()
+    return {
+        **report,
+        "vapid_key_prefix": pub[:12],
+    }
 
 
 @router.post("/notifications/push-subscribe")
