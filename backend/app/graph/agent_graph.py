@@ -21,6 +21,7 @@ from app.core.checkpointer import get_checkpointer
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.hashing import compute_content_hash, compute_watermark_ratio, count_tokens
+from app.core.llm_errors import classify_llm_error
 from app.core.logging import get_logger
 from app.graph.state import AgentState
 from app.models.event import Event
@@ -675,6 +676,9 @@ async def casual_chat_node(state: AgentState) -> AgentState:
             watermark = compute_watermark_ratio(total_tokens)
         except Exception as exc:
             logger.warning("casual_chat_llm_fallback", error=str(exc))
+            friendly = classify_llm_error(exc)
+            if friendly:
+                reply_text = friendly
 
     if not reply_text:
         reply_text = "我在听呢！随便聊聊放松一下挺好的，回头要是想排日程或看电脑状态，随时叫我就行。"

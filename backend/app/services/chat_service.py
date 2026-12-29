@@ -11,6 +11,7 @@ from langgraph.types import Command
 
 from app.core.calendar_anchor import get_now
 from app.core.hashing import compute_content_hash
+from app.core.llm_errors import classify_llm_error
 from app.core.logging import get_logger, request_id_ctx_var
 from app.core.storage import storage_service
 from app.graph.agent_graph import MAX_SELF_CORRECTION_RETRIES, get_runtime_graph
@@ -209,7 +210,8 @@ async def _drive_graph_stream(
         yield format_sse("done", {"parse_error": parse_error, "metrics": metrics})
     except Exception as exc:
         logger.exception("chat_turn_failed", error=str(exc))
-        yield format_sse("error", {"message": str(exc)})
+        friendly = classify_llm_error(exc) or "对话处理时遇到了一点小问题，请稍后重试。"
+        yield format_sse("error", {"message": friendly})
 
 
 async def stream_chat_turn(

@@ -671,11 +671,19 @@ function dispatchStreamEvent(
         payload as { parse_error: string | null; metrics: StreamMetrics }
       );
       break;
-    case "error":
+    case "error": {
+      const rawMsg = String(payload.message ?? "").trim();
+      const isCleanBackendMsg =
+        rawMsg.length > 0 &&
+        rawMsg.length <= 200 &&
+        !/<html|<!doctype|traceback|exception:|line \d+/i.test(rawMsg);
       callbacks.onError?.(
-        formatFriendlyHttpError(500, String(payload.message ?? ""), "处理遇到一点小问题，请稍后重试")
+        isCleanBackendMsg
+          ? rawMsg
+          : formatFriendlyHttpError(500, rawMsg, "处理遇到一点小问题，请稍后重试")
       );
       break;
+    }
   }
 }
 
