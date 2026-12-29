@@ -35,7 +35,7 @@ import { MyDevicesModal } from "../../components/MyDevicesModal";
 import {
   ensureWebPushSubscribed,
   getWebPushBindingStatus,
-  sendServerPushTest,
+  sendServerPushTestDetailed,
   type WebPushBindingStatus,
 } from "../../lib/webPush";
 import type {
@@ -257,9 +257,25 @@ export function UserProfileTab({
       const subscribed = await ensureWebPushSubscribed();
       setPushStatus(subscribed ? "active" : "needs_resync");
       if (subscribed) {
-        const sent = await sendServerPushTest();
-        if (sent > 0) {
-          setNotifHint(`已通过真实后台推送向 ${sent} 台设备发出验证通知！现在可以锁屏验证是否弹出。`);
+        const report = await sendServerPushTestDetailed();
+        if (report.sent_count > 0) {
+          const cleanupNote =
+            report.pruned_count > 0
+              ? `（已顺带清理 ${report.pruned_count} 个历史失效订阅）`
+              : "";
+          setNotifHint(
+            `已通过真实后台推送向 ${report.sent_count} 台设备发出验证通知${cleanupNote}！现在可以锁屏验证是否弹出。`
+          );
+          return;
+        }
+        if (report.subscription_count === 0) {
+          setNotifHint("服务端暂未收到当前设备的推送订阅，请退出重登或重新从主屏幕打开后再点一次。");
+          return;
+        }
+        if (report.failed_count > 0) {
+          setNotifHint(
+            `后台推送投递失败（共 ${report.subscription_count} 个订阅，已清理 ${report.pruned_count} 个失效订阅），请再点一次「发一条测试通知」自动重绑。`
+          );
           return;
         }
       }
