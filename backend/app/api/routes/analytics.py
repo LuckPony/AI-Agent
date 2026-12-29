@@ -58,6 +58,12 @@ async def apply_capacity_plan_a(
         ev = await event_repo.get_by_id(item.event_id, owner_username=current_user)
         if ev is None:
             continue
+        # Scope Guard：方案 A 绝不自动顺延高权威正式日程或硬 DDL
+        if ev.authority_level == "high" or ev.is_hard_ddl:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Scope Guard 拦截：「{ev.title}」为高权威或硬 DDL 日程，不能通过方案 A 自动顺延。",
+            )
         try:
             new_start = datetime.fromisoformat(item.suggested_start_time)
             new_end = datetime.fromisoformat(item.suggested_end_time)

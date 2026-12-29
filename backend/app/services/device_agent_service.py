@@ -14,6 +14,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from app.core.config import settings
+from app.core.llm_errors import classify_llm_error
 from app.core.logging import get_logger
 from app.core.storage import storage_service
 from app.schemas.device_relay import DeviceRpcToolEnum
@@ -290,12 +291,16 @@ async def plan_device_action(
         return enforce_device_plan_policy(parsed)
     except Exception as exc:
         logger.warning("device_action_plan_failed", error=str(exc))
+        friendly = classify_llm_error(exc)
         return {
             "blocked": True,
             "tool": "blocked",
             "args": {},
             "requires_approval": False,
-            "summary": "暂未能准确理解要操作哪个文件，请说清楚文件名或具体操作（例如「看看电脑授权目录有哪些文件」）。",
+            "summary": (
+                friendly
+                or "暂未能准确理解要操作哪个文件，请说清楚文件名或具体操作（例如「看看电脑授权目录有哪些文件」）。"
+            ),
         }
 
 
@@ -324,6 +329,11 @@ def build_temp_file_download_token(
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
+def _sanitize_download_filename(raw_name: str) -> str:
+    cleaned = re.sub(r'[\r\n"\\/]+', "_", (raw_name or "").strip())
+    return cleaned[:180] or "file.bin"
+
+
 def parse_temp_file_download_token(token: str) -> dict[str, str] | None:
     try:
         payload = jwt.decode(
@@ -335,14 +345,18 @@ def parse_temp_file_download_token(token: str) -> dict[str, str] | None:
         return None
     if payload.get("purpose") != "device_temp_file":
         return None
-    key = str(payload.get("key") or "")
-    if not key.startswith("tmp-files/") or ".." in key:
+    owner = str(payload.get("owner") or "").strip()
+    key = str(payload.get("key") or "").strip()
+    if not owner or not key or ".." in key or "\\" in key:
+        return None
+    expected_prefix = f"tmp-files/{_safe_owner_prefix(owner)}/"
+    if not key.startswith(expected_prefix):
         return None
     return {
         "key": key,
-        "filename": str(payload.get("filename") or "file.bin"),
+        "filename": _sanitize_download_filename(str(payload.get("filename") or "file.bin")),
         "mime_type": str(payload.get("mime_type") or "application/octet-stream"),
-        "owner": str(payload.get("owner") or ""),
+        "owner": owner,
     }
 
 
