@@ -12,6 +12,7 @@ services:
       WORKSPACE_LOCAL_ROOTS: /workspace_docs
     volumes:
       - ./docs:/workspace_docs:ro
+      - ./data:/app/data
     command:
       [
         "sh",

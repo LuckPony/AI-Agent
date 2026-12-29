@@ -334,11 +334,26 @@ export function UserAppShell() {
   useEffect(() => {
     if (!token) return;
     let controller = new AbortController();
+    let streamConnected = false;
+    let hiddenAt = 0;
+    let lastPushSyncAt = 0;
+
+    const handleStatus = (connected: boolean) => {
+      streamConnected = connected;
+      setNotifConnected(connected);
+    };
+
+    const syncWebPush = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastPushSyncAt < 60_000) return;
+      lastPushSyncAt = now;
+      void ensureWebPushSubscribed();
+    };
 
     const startStream = () => {
       controller.abort();
       controller = new AbortController();
-      void subscribeNotifications(controller.signal, setNotifConnected, (notif) => {
+      void subscribeNotifications(controller.signal, handleStatus, (notif) => {
         if (notif.event_type === "rollover" && notif.payload) {
           addMessage({
             id: crypto.randomUUID(),
@@ -378,12 +393,19 @@ export function UserAppShell() {
     };
 
     startStream();
-    void ensureWebPushSubscribed();
+    syncWebPush(true);
 
     const onVisible = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
       if (document.visibilityState === "visible") {
-        startStream();
-        void ensureWebPushSubscribed();
+        const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+        if (!streamConnected || awayMs > 30_000) {
+          startStream();
+        }
+        syncWebPush(false);
       }
     };
     document.addEventListener("visibilitychange", onVisible);

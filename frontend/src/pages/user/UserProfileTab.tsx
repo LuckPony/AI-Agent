@@ -32,7 +32,12 @@ import {
 import { fetchMyDevices, type UserDeviceItem } from "../../api/devices";
 import { buildPublicApiUrl, buildWebcalUrl } from "../../api/config";
 import { MyDevicesModal } from "../../components/MyDevicesModal";
-import { ensureWebPushSubscribed, sendServerPushTest } from "../../lib/webPush";
+import {
+  ensureWebPushSubscribed,
+  getWebPushBindingStatus,
+  sendServerPushTest,
+  type WebPushBindingStatus,
+} from "../../lib/webPush";
 import type {
   EventRecord,
   GithubOAuthStartResponse,
@@ -103,6 +108,7 @@ export function UserProfileTab({
   const [notifPermission, setNotifPermission] = useState<NotifPermState>(
     getInitialNotifPermission
   );
+  const [pushStatus, setPushStatus] = useState<WebPushBindingStatus>("unsubscribed");
   const [notifHint, setNotifHint] = useState<string | null>(null);
 
     const [myDevices, setMyDevices] = useState<UserDeviceItem[]>([]);
@@ -226,12 +232,14 @@ export function UserProfileTab({
       setNotifPermission(res);
       if (res === "granted") {
         const pushOk = await ensureWebPushSubscribed();
+        setPushStatus(pushOk ? "active" : "needs_resync");
         setNotifHint(
           pushOk
             ? "已开启系统通知并绑定后台锁屏推送！以后即使关闭网页或锁屏也会准时提醒。"
             : "已开启通知权限，但后台推送订阅未成功（请确认通过 HTTPS 打开且已添加到主屏幕）。"
         );
       } else if (res === "denied") {
+        setPushStatus("denied");
         setNotifHint("通知权限已被拒绝，如需开启请前往手机「设置 → 懂事助手 → 通知」中允许。");
       }
     } catch {
@@ -247,10 +255,11 @@ export function UserProfileTab({
     }
     try {
       const subscribed = await ensureWebPushSubscribed();
+      setPushStatus(subscribed ? "active" : "needs_resync");
       if (subscribed) {
         const sent = await sendServerPushTest();
         if (sent > 0) {
-          setNotifHint("已通过真实后台推送发出验证通知！现在可以锁屏验证是否弹出。");
+          setNotifHint(`已通过真实后台推送向 ${sent} 台设备发出验证通知！现在可以锁屏验证是否弹出。`);
           return;
         }
       }
@@ -426,6 +435,17 @@ export function UserProfileTab({
                 setNotifPermission(getInitialNotifPermission());
                 setNotifHint(null);
                 setShowCalendarModal(true);
+                void getWebPushBindingStatus().then(async (st) => {
+                  if (st === "needs_resync") {
+                    const ok = await ensureWebPushSubscribed();
+                    setPushStatus(ok ? "active" : "needs_resync");
+                    if (ok) {
+                      setNotifHint("已自动为你同步最新后台推送密钥，无需手动重新绑定。");
+                    }
+                  } else {
+                    setPushStatus(st);
+                  }
+                });
               }}
               className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-slate-50"
             >
@@ -646,7 +666,7 @@ export function UserProfileTab({
                   </button>
                   <a
                     href={fullIcsUrl}
-                    download="chief-of-staff.ics"
+                    download="dongshi-assistant.ics"
                     className="flex items-center justify-center gap-1 rounded-xl border border-[#E5E7EB] bg-white py-2 text-[11px] font-medium text-[#111827]"
                   >
                     <Download className="h-3.5 w-3.5 text-[#6B7280]" />
@@ -667,15 +687,19 @@ export function UserProfileTab({
                   </div>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                      notifPermission === "granted"
+                      notifPermission === "granted" && pushStatus === "active"
                         ? "bg-emerald-50 text-[#10B981]"
+                        : notifPermission === "granted" && pushStatus === "needs_resync"
+                        ? "bg-amber-50 text-amber-700"
                         : notifPermission === "denied"
                         ? "bg-rose-50 text-[#F43F5E]"
                         : "bg-slate-200/80 text-[#6B7280]"
                     }`}
                   >
                     {notifPermission === "granted"
-                      ? "已开启"
+                      ? pushStatus === "active"
+                        ? "已开启·后台就绪"
+                        : "已开启·待同步"
                       : notifPermission === "denied"
                       ? "已关闭"
                       : notifPermission === "unsupported"

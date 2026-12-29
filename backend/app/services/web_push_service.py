@@ -148,6 +148,7 @@ async def send_web_push_to_user(
 
     sent_ok = 0
     expired_ids: list[Any] = []
+    mismatch_ids: list[Any] = []
     for sub in rows:
         sub_info = {
             "endpoint": sub.endpoint,
@@ -164,6 +165,14 @@ async def send_web_push_to_user(
             sent_ok += 1
         elif status_code in (404, 410):
             expired_ids.append(sub.id)
+        elif status_code == 400 and "vapidpkhashmismatch" in err.lower():
+            mismatch_ids.append(sub.id)
+            logger.warning(
+                "web_push_vapid_mismatch",
+                target_user=target_user,
+                subscription_id=str(sub.id),
+                error=err[:200],
+            )
         else:
             logger.warning(
                 "web_push_send_failed",
@@ -172,12 +181,16 @@ async def send_web_push_to_user(
                 error=err[:200],
             )
 
-    if expired_ids:
+    stale_ids = expired_ids + mismatch_ids
+    if stale_ids:
         async with AsyncSessionLocal() as session:
             await session.execute(
-                delete(PushSubscription).where(PushSubscription.id.in_(expired_ids))
+                delete(PushSubscription).where(PushSubscription.id.in_(stale_ids))
             )
             await session.commit()
-        logger.info("web_push_expired_pruned", count=len(expired_ids))
+        if expired_ids:
+            logger.info("web_push_expired_pruned", count=len(expired_ids))
+        if mismatch_ids:
+            logger.info("web_push_vapid_mismatch_pruned", count=len(mismatch_ids))
 
     return sent_ok

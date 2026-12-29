@@ -64,6 +64,15 @@ if [ ! -f /swapfile ]; then
   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+# 2.5) 确保持久化数据目录存在，并在重建容器前保留现有 VAPID 密钥（避免每次发版后需重绑手机推送）
+mkdir -p /opt/assistance/data
+if [ ! -f /opt/assistance/data/vapid_keys.json ]; then
+  if docker ps -a --format '{{.Names}}' | grep -qx 'assistance-backend'; then
+    docker cp assistance-backend:/app/data/vapid_keys.json /opt/assistance/data/vapid_keys.json 2>/dev/null || true
+    [ -f /opt/assistance/data/vapid_keys.json ] && chmod 600 /opt/assistance/data/vapid_keys.json || true
+  fi
+fi
+
 # 3) 首次初始化 /opt/assistance/backend/.env（自动读取 mianba PG/MinIO 凭据与生成强随机密钥）
 if [ ! -f /opt/assistance/backend/.env ]; then
   cp backend.env.prod.template /opt/assistance/backend/.env
@@ -112,6 +121,41 @@ PY
   exit 0
 fi
 
+# 3.5) 若 .env 尚未固定 VAPID 公私钥，但持久化文件已存在，则自动写入 .env 实现双保险（绝不打印私钥）
+python3 - <<'PY'
+import json, pathlib
+
+env_path = pathlib.Path("/opt/assistance/backend/.env")
+vapid_path = pathlib.Path("/opt/assistance/data/vapid_keys.json")
+if not env_path.exists() or not vapid_path.exists():
+    raise SystemExit(0)
+
+try:
+    data = json.loads(vapid_path.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+
+pub = str(data.get("public_key") or "").strip()
+priv = str(data.get("private_key") or "").strip()
+if not pub or not priv:
+    raise SystemExit(0)
+
+lines = env_path.read_text(encoding="utf-8").splitlines()
+has_pub = any(l.startswith("VAPID_PUBLIC_KEY=") and l.split("=", 1)[1].strip() for l in lines)
+has_priv = any(l.startswith("VAPID_PRIVATE_KEY=") and l.split("=", 1)[1].strip() for l in lines)
+if has_pub and has_priv:
+    raise SystemExit(0)
+
+filtered = [
+    l for l in lines
+    if not l.startswith("VAPID_PUBLIC_KEY=") and not l.startswith("VAPID_PRIVATE_KEY=")
+]
+filtered.append(f"VAPID_PUBLIC_KEY={pub}")
+filtered.append(f"VAPID_PRIVATE_KEY={priv}")
+env_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+print("VAPID_KEYS_SYNCED_TO_ENV=true")
+PY
+
 # 4) 检查非注释行是否仍有未替换的占位符
 if grep -vE '^[[:space:]]*(#|$)' /opt/assistance/backend/.env | grep -qE "CHANGE_|请填写"; then
   echo "__ENV_INCOMPLETE__"
@@ -150,6 +194,26 @@ for i in $(seq 1 15); do
   if curl -fsS http://127.0.0.1:23444/api/health; then
     echo ""
     echo "后端健康检查通过！"
+    # 首次全新部署时触发一次公钥生成并回写至 .env（后续发版永不变更）
+    curl -fsS http://127.0.0.1:23444/api/notifications/vapid-public-key >/dev/null || true
+    python3 - <<'PY'
+import json, pathlib
+env_path = pathlib.Path("/opt/assistance/backend/.env")
+vapid_path = pathlib.Path("/opt/assistance/data/vapid_keys.json")
+if env_path.exists() and vapid_path.exists():
+    data = json.loads(vapid_path.read_text(encoding="utf-8"))
+    pub = str(data.get("public_key") or "").strip()
+    priv = str(data.get("private_key") or "").strip()
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    has_pub = any(l.startswith("VAPID_PUBLIC_KEY=") and l.split("=", 1)[1].strip() for l in lines)
+    has_priv = any(l.startswith("VAPID_PRIVATE_KEY=") and l.split("=", 1)[1].strip() for l in lines)
+    if pub and priv and not (has_pub and has_priv):
+        filtered = [l for l in lines if not l.startswith("VAPID_PUBLIC_KEY=") and not l.startswith("VAPID_PRIVATE_KEY=")]
+        filtered.append(f"VAPID_PUBLIC_KEY={pub}")
+        filtered.append(f"VAPID_PRIVATE_KEY={priv}")
+        env_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+        print("VAPID_KEYS_PERSISTED_TO_ENV=true")
+PY
     exit 0
   fi
   sleep 3
