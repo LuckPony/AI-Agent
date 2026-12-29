@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import uuid
 from typing import Any
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -93,6 +94,7 @@ def _send_single_push_sync(
             vapid_private_key=private_key,
             vapid_claims={"sub": subject},
             ttl=3600,
+            headers={"Urgency": "high"},
         )
         status_code = getattr(resp, "status_code", 201)
         return (200 <= int(status_code) < 300), int(status_code), ""
@@ -104,17 +106,21 @@ def _send_single_push_sync(
         return False, None, str(exc)
 
 
-async def send_web_push_to_user(
+def _is_transient_push_failure(status_code: int | None) -> bool:
+    return status_code is None or status_code == 429 or status_code >= 500
+
+
+async def send_web_push_with_report(
     *,
     target_user: str,
     title: str,
     body: str,
     event_type: str = "reminder",
     payload: dict[str, Any] | None = None,
-) -> int:
-    """向指定用户所有已订阅的手机/浏览器 PWA 端点发送加密 Web Push（支持锁屏/后台弹出）。"""
+) -> dict[str, int]:
+    """向指定用户所有已订阅的手机/浏览器 PWA 端点发送加密 Web Push，并返回投递明细。"""
     if not target_user:
-        return 0
+        return {"sent_count": 0, "subscription_count": 0, "failed_count": 0, "pruned_count": 0}
 
     async with AsyncSessionLocal() as session:
         rows = list(
@@ -127,26 +133,32 @@ async def send_web_push_to_user(
             .all()
         )
     if not rows:
-        return 0
+        return {"sent_count": 0, "subscription_count": 0, "failed_count": 0, "pruned_count": 0}
 
     _, private_key = get_vapid_keypair()
     subject = (settings.vapid_subject or "mailto:admin@assistance.mianba.vip").strip()
     event_id = ""
     if payload and isinstance(payload.get("event"), dict):
         event_id = str(payload["event"].get("id") or "")
+    tag = (
+        f"dongshi-test-{uuid.uuid4().hex[:8]}"
+        if event_type == "test"
+        else f"dongshi-{event_type}-{event_id or 'push'}"
+    )
 
     data_str = json.dumps(
         {
             "title": title,
             "body": body[:220],
             "event_type": event_type,
-            "tag": f"dongshi-{event_type}-{event_id or 'push'}",
+            "tag": tag,
             "url": "/",
         },
         ensure_ascii=False,
     )
 
     sent_ok = 0
+    failed_count = 0
     expired_ids: list[Any] = []
     mismatch_ids: list[Any] = []
     for sub in rows:
@@ -161,12 +173,25 @@ async def send_web_push_to_user(
             private_key=private_key,
             subject=subject,
         )
+        # 对瞬时网络抖动 / 429 / 5xx 自动重试一次，避免关键定时提醒因单次波动丢失
+        if not ok and _is_transient_push_failure(status_code):
+            await asyncio.sleep(1.0)
+            ok, status_code, err = await asyncio.to_thread(
+                _send_single_push_sync,
+                subscription_info=sub_info,
+                data_str=data_str,
+                private_key=private_key,
+                subject=subject,
+            )
+
         if ok:
             sent_ok += 1
         elif status_code in (404, 410):
             expired_ids.append(sub.id)
+            failed_count += 1
         elif status_code == 400 and "vapidpkhashmismatch" in err.lower():
             mismatch_ids.append(sub.id)
+            failed_count += 1
             logger.warning(
                 "web_push_vapid_mismatch",
                 target_user=target_user,
@@ -174,6 +199,7 @@ async def send_web_push_to_user(
                 error=err[:200],
             )
         else:
+            failed_count += 1
             logger.warning(
                 "web_push_send_failed",
                 target_user=target_user,
@@ -193,4 +219,28 @@ async def send_web_push_to_user(
         if mismatch_ids:
             logger.info("web_push_vapid_mismatch_pruned", count=len(mismatch_ids))
 
-    return sent_ok
+    return {
+        "sent_count": sent_ok,
+        "subscription_count": len(rows),
+        "failed_count": failed_count,
+        "pruned_count": len(stale_ids),
+    }
+
+
+async def send_web_push_to_user(
+    *,
+    target_user: str,
+    title: str,
+    body: str,
+    event_type: str = "reminder",
+    payload: dict[str, Any] | None = None,
+) -> int:
+    """向指定用户所有已订阅的手机/浏览器 PWA 端点发送加密 Web Push（支持锁屏/后台弹出）。"""
+    report = await send_web_push_with_report(
+        target_user=target_user,
+        title=title,
+        body=body,
+        event_type=event_type,
+        payload=payload,
+    )
+    return int(report["sent_count"])
