@@ -66,7 +66,7 @@ MAX_SELF_CORRECTION_RETRIES = 2
 SYSTEM_PROMPT_TEMPLATE = """日程解析器。按周历表仅输出单行合法JSON（无多余文字），省略为null/默认值的可选字段以省Token：
 {calendar_table}
 字段：action(必填:create|update|cancel|query|workspace_query|ignore), title, start_time/end_time(ISO+08:00), location, notes, authority_level(high答辩/导师/面试/硬DDL|medium默认|low杂事), is_hard_ddl(bool), estimated_minutes(5-720,默认60), depends_on_titles([]), query_scope(today|tomorrow|week|next_week|last_week|unfinished), reply_hint, reason。
-规则：查GitHub/commit→workspace_query；查日程/待办/进度→query；明确未来日程/待办→create；改期→update；取消→cancel；闲聊/叙旧/过去已发生事件→ignore并用reply_hint温和简短回复(勿提内部规则或“未加入日程”)。"""
+规则：查GitHub/commit→workspace_query；查日程/待办→query；未来日程/短句如"下午6点下班"→create(“X分钟/小时后”按现在+偏移算)；改期→update；取消→cancel；闲聊/已发生→ignore并温和写reply_hint(勿提“未加入日程”)。"""
 
 RECALL_SYSTEM_PROMPT = """你是懂事助手。严格基于检索到的历史复盘用简洁中文作答（不编造），指出事件标题、核心感悟、遗留问题；若有预估与实际耗时差异顺带提醒。"""
 
@@ -124,7 +124,8 @@ _WORKSPACE_QUERY_BLOCK_SIGNALS = re.compile(
 )
 _LAUNCH_INTENT_RE = re.compile(r"(?:打开|启动|唤起|运行)", re.IGNORECASE)
 _NOISE_PATTERNS = re.compile(
-    r"^(谢谢|多谢|感谢|辛苦了|好的|收到|ok|OK|嗯嗯|哈哈)"
+    r"(?:^(?:谢谢|多谢|感谢|辛苦了|收到|ok|OK|嗯嗯|哈哈)"
+    r"|^(?:好的|好滴|好哒|好|对|是的|行|可以|没错|嗯)[呀啊啦呢哦嘛吧！!。.,，、\s]*$)"
 )
 _EVENT_SIGNALS = re.compile(
     r"(明天|明日|后天|大后天|今晚|下周|本周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提交|开会|组会|例会|答辩|面试|评审|(提醒我|设置?提醒|定个?提醒)|记得|报销|修改|推迟|改到|取消|依赖|通知|邮件|微信|汇报|实验|检查)"
@@ -878,6 +879,24 @@ async def device_probe_node(state: AgentState) -> AgentState:
                 "message": str(plan.get("summary") or "安全门禁拦截了该操作。"),
             }
             final_action = "device_launch_blocked"
+        elif plan.get("tool") == "list_allowed_dirs":
+            lines: list[str] = []
+            for s in online_sessions:
+                if s.allowed_dirs:
+                    dir_list = "\n".join(f"  - `{d}`" for d in s.allowed_dirs)
+                    lines.append(
+                        f"电脑「**{s.device_name}**」当前已授权以下 **{len(s.allowed_dirs)}** 个文件夹：\n{dir_list}"
+                    )
+                else:
+                    lines.append(
+                        f"电脑「**{s.device_name}**」目前还未授权任何文件夹。\n"
+                        "在电脑右下角托盘右键「懂事助手」→「添加授权文件夹」，即可安全放行指定目录。"
+                    )
+            probe_payload = {
+                "mode": "device_action",
+                "message": "\n\n".join(lines),
+            }
+            final_action = "device_list_allowed_dirs"
         elif plan.get("requires_approval"):
             target_dev = device_relay.resolve_target_session(
                 owner_username=owner,
@@ -1987,7 +2006,15 @@ async def reply_node(state: AgentState) -> AgentState:
         if action == "ignore":
             reply_hint = str(intent.get("reply_hint") or "").strip()
             user_text = (state.get("user_text") or "").strip()
-            if reply_hint:
+            has_time_cue = bool(
+                re.search(r"(?:\d{1,2}\s*[点:：]|(?:\d+|半)\s*(?:分钟|小时)后)", user_text)
+            )
+            if has_time_cue and not reply_hint:
+                reply = (
+                    f"你是想让我帮你记下「{user_text}」吗？\n"
+                    f"如果是未来安排，可以直接说「提醒我 {user_text}」，我马上帮你添加。"
+                )
+            elif reply_hint:
                 reply = reply_hint
             elif settings.llm_api_key and user_text and not _BUSINESS_GUARD_SIGNALS.search(user_text):
                 try:

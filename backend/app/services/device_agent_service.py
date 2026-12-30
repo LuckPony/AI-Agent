@@ -32,6 +32,8 @@ ALLOWED_LAUNCH_APPS = {"sunlogin", "vscode", "explorer"}
 
 _DEVICE_CONTROL_PATTERNS = re.compile(
     r"(?:(?:打开|启动|唤起|运行).{0,10}(?:向日葵|sunlogin|vscode|vs\s*code|资源管理器|文件夹|cmd|powershell|bash|shell|终端|命令行)"
+    r"|(?:有权|可以|能|允许|已?授权).{0,10}(?:操控|操作|访问|控制|查看|读|写).{0,8}(?:哪(?:些|几个)|什么)?(?:文件夹|目录)"
+    r"|(?:哪些|哪几个|什么)(?:已)?授权(?:的)?(?:文件夹|目录)"
     r"|(?:截屏|截图|看一眼.{0,6}屏幕|看看.{0,6}(?:电脑|桌面)?屏幕|电脑屏幕|屏幕截图|远程截屏)"
     r"|(?:剪贴板|剪切板|复制到电脑|粘贴到电脑|发到电脑剪贴板|同步到电脑)"
     r"|(?:把|将).{0,24}(?:发给我|传给我|发到手机|传到手机|发送到手机)"
@@ -107,6 +109,19 @@ def _deterministic_fast_plan(user_text: str) -> dict[str, Any] | None:
             "args": {"app": "vscode", "reason": text[:80]},
             "requires_approval": False,
             "summary": "安全打开对端电脑的 VS Code",
+        }
+
+    if re.search(
+        r"(?:有权|可以|能|允许|已?授权).{0,10}(?:操控|操作|访问|控制|查看|读|写).{0,8}(?:哪(?:些|几个)|什么)?(?:文件夹|目录)"
+        r"|(?:哪些|哪几个|什么)(?:已)?授权(?:的)?(?:文件夹|目录)",
+        text,
+    ):
+        return {
+            "blocked": False,
+            "tool": "list_allowed_dirs",
+            "args": {},
+            "requires_approval": False,
+            "summary": "查看电脑当前已授权的文件夹列表",
         }
 
     if re.search(
@@ -206,6 +221,15 @@ def enforce_device_plan_policy(plan: dict[str, Any]) -> dict[str, Any]:
     tool = str(plan.get("tool") or "").strip()
     raw_args = plan.get("args")
     args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    if tool == "list_allowed_dirs":
+        return {
+            "blocked": False,
+            "tool": "list_allowed_dirs",
+            "args": {},
+            "device_name": plan.get("device_name"),
+            "requires_approval": False,
+            "summary": str(plan.get("summary") or "查看当前已授权的电脑文件夹列表"),
+        }
     valid_tools = {item.value for item in DeviceRpcToolEnum}
     if tool not in valid_tools:
         return {
