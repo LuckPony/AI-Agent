@@ -7,6 +7,7 @@ from typing import Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy import select
 
 from app.core.calendar_anchor import get_local_tz, get_now
 from app.core.config import settings
@@ -14,11 +15,13 @@ from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.notifier import notifier
 from app.core.storage import storage_service
+from app.models.user import User, UserIntegration
 from app.repositories.event_repo import EventRepository
 from app.schemas.event import EventRead
 from app.services.briefing_service import generate_pre_meeting_briefing
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
+from app.services.weather_service import fetch_weather_snapshot, format_weather_notification
 
 logger = get_logger(__name__)
 
@@ -215,6 +218,62 @@ async def trigger_nightly_rollover(owner_username: str | None = None) -> dict[st
     }
 
 
+async def send_scheduled_weather_updates(slot: str = "morning") -> int:
+    """按用户各自保存的城市坐标在 07:00 / 12:00 / 17:00 推送实时天气提醒（同城复用一次查询）。"""
+    async with AsyncSessionLocal() as session:
+        stmt = (
+            select(User.username, UserIntegration.config_json)
+            .join(UserIntegration, UserIntegration.user_id == User.id)
+            .where(
+                UserIntegration.provider == "weather",
+                UserIntegration.is_enabled.is_(True),
+            )
+        )
+        rows = (await session.execute(stmt)).all()
+
+    if not rows:
+        return 0
+
+    cache: dict[tuple[float, float], dict[str, Any]] = {}
+    sent_count = 0
+    for username, raw_cfg in rows:
+        cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
+        try:
+            lat = float(cfg["latitude"])
+            lon = float(cfg["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        city = str(cfg.get("city_name") or "").strip()
+        cache_key = (round(lat, 2), round(lon, 2))
+        try:
+            snap = cache.get(cache_key)
+            if snap is None:
+                snap = await fetch_weather_snapshot(
+                    latitude=lat, longitude=lon, city_name=city
+                )
+                cache[cache_key] = snap
+            title, body = format_weather_notification(snap, slot=slot)
+            await notifier.dispatch(
+                event_type="weather",
+                title=title,
+                body=body,
+                payload={"weather": snap, "slot": slot},
+                target_user=str(username),
+            )
+            sent_count += 1
+        except Exception as exc:
+            logger.warning(
+                "scheduled_weather_push_failed",
+                target_user=str(username),
+                slot=slot,
+                error=str(exc),
+            )
+
+    if sent_count > 0:
+        logger.info("scheduled_weather_updates_sent", slot=slot, count=sent_count)
+    return sent_count
+
+
 async def cleanup_temp_device_transfers() -> int:
     """定期清理跨设备临时截图与临时回传文件（超过 30 分钟自动销毁，绝不长期留存）。"""
     try:
@@ -269,11 +328,25 @@ def start_scheduler() -> None:
         replace_existing=True,
         max_instances=1,
     )
+    for job_id, hour, slot in (
+        ("weather_morning", 7, "morning"),
+        ("weather_noon", 12, "noon"),
+        ("weather_evening", 17, "evening"),
+    ):
+        scheduler.add_job(
+            send_scheduled_weather_updates,
+            trigger=CronTrigger(hour=hour, minute=0, timezone=tz),
+            kwargs={"slot": slot},
+            id=job_id,
+            replace_existing=True,
+            max_instances=1,
+        )
     scheduler.start()
     _scheduler = scheduler
     logger.info(
         "scheduler_started",
         rollover_time=f"{settings.nightly_rollover_hour:02d}:{settings.nightly_rollover_minute:02d}",
+        weather_hours="07:00,12:00,17:00",
     )
 
 

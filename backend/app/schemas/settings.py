@@ -12,6 +12,7 @@ class IntegrationProviderEnum(StrEnum):
     NOTION = "notion"
     DEVICE_PROBE = "device_probe"
     FEISHU = "feishu"
+    WEATHER = "weather"
 
 
 class IntegrationRead(BaseModel):
@@ -60,3 +61,40 @@ class GithubOAuthStartResponse(BaseModel):
     authorize_url: str | None = None
     callback_url: str
     guide: str
+
+
+class WeatherCityCandidate(BaseModel):
+    name: str
+    region: str = ""
+    country: str = ""
+    latitude: float
+    longitude: float
+
+
+class WeatherCitySearchResponse(BaseModel):
+    cities: list[WeatherCityCandidate] = Field(default_factory=list)
+
+
+class WeatherPreviewResponse(BaseModel):
+    city_name: str
+    latitude: float
+    longitude: float
+    current_temp_c: float
+    temp_max_c: float
+    temp_min_c: float
+    wind_speed_ms: float
+    wind_level: str
+    current_label: str
+    daily_label: str
+    icon: str
+    precipitation_prob_max: int
+    title: str
+    body: str
+    updated_at: str
+
+
+class WeatherTestPushResponse(BaseModel):
+    title: str
+    body: str
+    delivered_web_push: bool
+    delivered_sse: bool

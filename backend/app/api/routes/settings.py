@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.logging import get_logger
+from app.core.notifier import notifier
 from app.core.security import get_current_user
 from app.models.user import User, UserIntegration
 from app.repositories.user_repo import (
@@ -32,6 +33,15 @@ from app.schemas.settings import (
     PairingCodeResponse,
     UserProfileSettingsResponse,
     UserProfileUpdateRequest,
+    WeatherCityCandidate,
+    WeatherCitySearchResponse,
+    WeatherPreviewResponse,
+    WeatherTestPushResponse,
+)
+from app.services.weather_service import (
+    fetch_weather_snapshot,
+    format_weather_notification,
+    search_cities,
 )
 
 logger = get_logger(__name__)
@@ -120,6 +130,17 @@ def _validate_integration_payload(
                     status_code=400,
                     detail="GitHub 仓库格式不合法，应为 owner/repo（如 octocat/hello-world）。",
                 )
+    elif provider == IntegrationProviderEnum.WEATHER:
+        try:
+            lat = float(config_json.get("latitude", 0))
+            lon = float(config_json.get("longitude", 0))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="天气位置经纬度格式不正确。") from exc
+        if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+            raise HTTPException(status_code=400, detail="天气位置经纬度超出合法范围。")
+        city = str(config_json.get("city_name") or "").strip()
+        if len(city) > 64:
+            raise HTTPException(status_code=400, detail="城市名称过长（不超过 64 字）。")
 
 
 async def _get_or_provision_user(session: AsyncSession, username: str) -> User:
@@ -457,3 +478,117 @@ async def github_oauth_callback(
         is_enabled=True,
     )
     return _profile_redirect({"github": "connected", "login": gh_login})
+
+
+# ===================== 天气城市检索、实时预览与测试推送 =====================
+
+
+@router.get("/weather/search-city", response_model=WeatherCitySearchResponse)
+async def search_weather_city(
+    q: str = Query(..., min_length=1, max_length=64),
+    _current_user: str = Depends(get_current_user),
+) -> WeatherCitySearchResponse:
+    try:
+        rows = await search_cities(q, count=6)
+    except Exception as exc:
+        logger.warning("weather_city_search_failed", query=q, error=str(exc))
+        raise HTTPException(status_code=502, detail="暂时无法连接城市搜索服务，请稍后重试。") from exc
+    return WeatherCitySearchResponse(
+        cities=[WeatherCityCandidate.model_validate(item) for item in rows]
+    )
+
+
+async def _resolve_user_weather_coords(
+    session: AsyncSession,
+    username: str,
+    lat: float | None,
+    lon: float | None,
+    city: str | None,
+) -> tuple[float, float, str]:
+    if lat is not None and lon is not None:
+        if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+            raise HTTPException(status_code=400, detail="经纬度超出合法范围。")
+        return float(lat), float(lon), (city or "").strip()
+
+    user = await _get_or_provision_user(session, username)
+    rec = await IntegrationRepository(session).get_by_provider(
+        user.id, IntegrationProviderEnum.WEATHER.value
+    )
+    if rec is None or not rec.config_json:
+        raise HTTPException(status_code=404, detail="请先定位或选择城市后再预览天气。")
+    cfg = rec.config_json
+    try:
+        saved_lat = float(cfg["latitude"])
+        saved_lon = float(cfg["longitude"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="已保存的天气坐标异常，请重新设置。") from exc
+    return saved_lat, saved_lon, str(cfg.get("city_name") or "").strip()
+
+
+@router.get("/weather/preview", response_model=WeatherPreviewResponse)
+async def preview_user_weather(
+    lat: float | None = Query(default=None),
+    lon: float | None = Query(default=None),
+    city: str | None = Query(default=None, max_length=64),
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> WeatherPreviewResponse:
+    latitude, longitude, city_name = await _resolve_user_weather_coords(
+        session, current_user, lat, lon, city
+    )
+    try:
+        snap = await fetch_weather_snapshot(
+            latitude=latitude, longitude=longitude, city_name=city_name
+        )
+    except Exception as exc:
+        logger.warning("weather_preview_failed", user=current_user, error=str(exc))
+        raise HTTPException(status_code=502, detail="拉取实时天气失败，请稍后重试。") from exc
+    title, body = format_weather_notification(snap, slot="morning")
+    return WeatherPreviewResponse(
+        city_name=snap["city_name"],
+        latitude=snap["latitude"],
+        longitude=snap["longitude"],
+        current_temp_c=snap["current_temp_c"],
+        temp_max_c=snap["temp_max_c"],
+        temp_min_c=snap["temp_min_c"],
+        wind_speed_ms=snap["wind_speed_ms"],
+        wind_level=snap["wind_level"],
+        current_label=snap["current_label"],
+        daily_label=snap["daily_label"],
+        icon=snap["icon"],
+        precipitation_prob_max=snap["precipitation_prob_max"],
+        title=title,
+        body=body,
+        updated_at=snap["updated_at"],
+    )
+
+
+@router.post("/weather/test-push", response_model=WeatherTestPushResponse)
+async def send_weather_test_push(
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> WeatherTestPushResponse:
+    latitude, longitude, city_name = await _resolve_user_weather_coords(
+        session, current_user, None, None, None
+    )
+    try:
+        snap = await fetch_weather_snapshot(
+            latitude=latitude, longitude=longitude, city_name=city_name
+        )
+    except Exception as exc:
+        logger.warning("weather_test_push_fetch_failed", user=current_user, error=str(exc))
+        raise HTTPException(status_code=502, detail="拉取实时天气失败，请稍后重试。") from exc
+    title, body = format_weather_notification(snap, slot="test")
+    results = await notifier.dispatch(
+        event_type="weather",
+        title=title,
+        body=body,
+        payload={"weather": snap, "slot": "test"},
+        target_user=current_user,
+    )
+    return WeatherTestPushResponse(
+        title=title,
+        body=body,
+        delivered_web_push=bool(results.get("WebPushNotifier")),
+        delivered_sse=bool(results.get("RedisSSENotifier")),
+    )
