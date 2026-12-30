@@ -19,7 +19,7 @@ class AgentState(TypedDict, total=False):
     dedup_hit: bool
     dedup_hit_count: int
     existing_event: dict[str, Any] | None
-    route_intent: str  # noise_chat | casual_chat | query_schedule | workspace_query | recall_knowledge | device_probe | analytics_report | event_intent
+    route_intent: str  # noise_chat | casual_chat | query_schedule | workspace_query | weather_query | recall_knowledge | device_probe | analytics_report | event_intent
     casual_reply: str | None
     query_label: str
     query_results: list[dict[str, Any]]
@@ -30,6 +30,7 @@ class AgentState(TypedDict, total=False):
     device_action_plan: dict[str, Any] | None
     device_action_result: dict[str, Any] | None
     workspace_query_payload: dict[str, Any] | None
+    weather_query_payload: dict[str, Any] | None
     analytics_payload: dict[str, Any] | None
     weekly_report_payload: dict[str, Any] | None
     communication_draft: dict[str, str] | None

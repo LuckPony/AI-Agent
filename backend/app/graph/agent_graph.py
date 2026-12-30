@@ -32,7 +32,7 @@ from app.repositories.ledger_repo import (
     TraceRepository,
     build_event_snapshot,
 )
-from app.repositories.user_repo import UserRepository
+from app.repositories.user_repo import IntegrationRepository, UserRepository
 from app.schemas.agent_intent import (
     EventAction,
     ParsedIntentPayload,
@@ -56,6 +56,12 @@ from app.services.device_relay import DeviceOfflineError, device_relay
 from app.services.github_query_service import query_user_github_status_and_commits
 from app.services.mcp_client import mcp_client
 from app.services.tenant_integrations import resolve_user_device_config
+from app.services.weather_service import (
+    extract_weather_query_params,
+    fetch_weather_snapshot,
+    format_weather_chat_reply,
+    search_cities,
+)
 
 logger = get_logger(__name__)
 
@@ -121,6 +127,15 @@ _WORKSPACE_QUERY_PATTERNS = re.compile(
 )
 _WORKSPACE_QUERY_BLOCK_SIGNALS = re.compile(
     r"(明天|明日|后天|大后天|今晚|下周|下个?周|周一|周二|周三|周四|周五|周六|周日|\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|改到|推迟|取消)"
+)
+_WEATHER_QUERY_PATTERNS = re.compile(
+    r"(?:天气|气温|温度|风速|风力|降雨|会(?:不会)?下雨|有(?:没有)?雨|会(?:不会)?下雪|冷不冷|热不热|带伞|刮风)"
+)
+_WEATHER_EXCLAIM_RE = re.compile(
+    r"天气(?:真|挺|好|太)(?:好|不错|棒|舒服|糟糕|差)"
+)
+_WEATHER_BLOCK_SIGNALS = re.compile(
+    r"(?:\d+点|\d+:\d+|提醒我|设置?提醒|定个?提醒|开会|组会|改到|推迟|取消|记得|写代码|汇报)"
 )
 _LAUNCH_INTENT_RE = re.compile(r"(?:打开|启动|唤起|运行)", re.IGNORECASE)
 _NOISE_PATTERNS = re.compile(
@@ -210,6 +225,20 @@ def _is_workspace_query(text: str) -> bool:
         return False
     return bool(_WORKSPACE_QUERY_PATTERNS.search(normalized)) and not bool(
         _WORKSPACE_QUERY_BLOCK_SIGNALS.search(normalized)
+    )
+
+
+def _is_weather_query(text: str) -> bool:
+    """精确率优先的天气查询判定（0 Token 直连天气服务，排除感叹闲聊与排期提醒）。"""
+    normalized = _strip_query_text(text)
+    if not normalized:
+        return False
+    if _WEATHER_EXCLAIM_RE.search(normalized) and not re.search(
+        r"(?:怎么样|如何|几度|多少度|下雨|风速|查|看|吗|呢|\?)", normalized
+    ):
+        return False
+    return bool(_WEATHER_QUERY_PATTERNS.search(normalized)) and not bool(
+        _WEATHER_BLOCK_SIGNALS.search(normalized)
     )
 
 
@@ -394,6 +423,48 @@ async def _query_user_github_workspace(
     return await query_user_github_status_and_commits(owner_username, query_text)
 
 
+async def _query_user_weather(owner_username: str, user_text: str) -> dict[str, Any]:
+    """根据用户提问中的城市或已保存位置查询实时/明日天气（严格按租户隔离）。"""
+    day_offset, city_candidate = extract_weather_query_params(user_text)
+    lat: float | None = None
+    lon: float | None = None
+    city_name = ""
+
+    if city_candidate:
+        candidates = await search_cities(city_candidate, count=1)
+        if not candidates:
+            return {
+                "configured": True,
+                "error": f"暂时没查到「{city_candidate}」的天气坐标，请换个常用城市名再试试。",
+            }
+        lat = float(candidates[0]["latitude"])
+        lon = float(candidates[0]["longitude"])
+        city_name = str(candidates[0]["name"])
+    else:
+        async with AsyncSessionLocal() as session:
+            user = await UserRepository(session).get_by_username(owner_username)
+            if user is None:
+                return {"configured": False}
+            rec = await IntegrationRepository(session).get_by_provider(user.id, "weather")
+            if rec is None or not rec.config_json:
+                return {"configured": False}
+            cfg = rec.config_json
+            try:
+                lat = float(cfg["latitude"])
+                lon = float(cfg["longitude"])
+                city_name = str(cfg.get("city_name") or "").strip()
+            except (KeyError, TypeError, ValueError):
+                return {"configured": False}
+
+    snap = await fetch_weather_snapshot(
+        latitude=lat,
+        longitude=lon,
+        city_name=city_name,
+        day_offset=day_offset,
+    )
+    return {"configured": True, "snapshot": snap}
+
+
 async def _find_overlapping_events(
     start_dt: datetime,
     end_dt: datetime,
@@ -576,6 +647,8 @@ async def route_node(state: AgentState) -> AgentState:
             route_intent = "recall_knowledge"
         elif _is_workspace_query(user_text):
             route_intent = "workspace_query"
+        elif _is_weather_query(user_text):
+            route_intent = "weather_query"
         elif _is_query_schedule(user_text):
             route_intent = "query_schedule"
         elif _NOISE_PATTERNS.search(user_text) and not _BUSINESS_GUARD_SIGNALS.search(user_text):
@@ -614,6 +687,8 @@ def route_after_router(state: AgentState) -> str:
         return "query_node"
     if intent == "workspace_query":
         return "workspace_query_node"
+    if intent == "weather_query":
+        return "weather_query_node"
     if intent == "recall_knowledge":
         return "knowledge_recall_node"
     if intent == "device_probe":
@@ -844,6 +919,41 @@ async def workspace_query_node(state: AgentState) -> AgentState:
         "completion_tokens": int(state.get("completion_tokens") or 0),
         "total_tokens": int(state.get("total_tokens") or 0),
         "context_watermark_ratio": float(state.get("context_watermark_ratio") or 0.0),
+        "executed_nodes": executed,
+        "node_timings_ms": timings,
+    }
+
+
+async def weather_query_node(state: AgentState) -> AgentState:
+    """天气查询底座分支：0 Token 调用免密钥 Open-Meteo，支持已保存位置与临时指定城市。"""
+    t0 = time.perf_counter()
+    owner = state.get("owner_username") or "admin"
+    user_text = (state.get("user_text") or "").strip()
+
+    try:
+        payload = await _query_user_weather(owner, user_text)
+    except Exception as exc:
+        logger.warning("weather_query_node_failed", owner=owner, error=str(exc))
+        payload = {
+            "configured": True,
+            "error": "暂时无法连接天气服务，请稍后再试。",
+        }
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    timings = dict(state.get("node_timings_ms") or {})
+    timings["weather_query_node"] = elapsed_ms
+    executed = list(state.get("executed_nodes") or [])
+    executed.append("weather_query_node")
+
+    return {
+        "route_intent": "weather_query",
+        "weather_query_payload": payload,
+        "is_valid": True,
+        "final_action": "weather_query",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "context_watermark_ratio": 0.0,
         "executed_nodes": executed,
         "node_timings_ms": timings,
     }
@@ -1880,6 +1990,19 @@ async def reply_node(state: AgentState) -> AgentState:
                 if count > len(shown):
                     lines.append(f"...其余 {count - len(shown)} 次提交未全部展开。")
                 reply = "\n".join(lines)
+    elif route_intent == "weather_query":
+        final_action = "weather_query"
+        wq = state.get("weather_query_payload") or {}
+        if not wq.get("configured"):
+            reply = (
+                "你还没有设置常用天气位置哦。\n"
+                "前往底栏 **「我的 → 每日天气与定时提醒」** 定位或选择城市后，不仅能随时问我天气，每天 07:00 / 12:00 / 17:00 还会自动推送；"
+                "现在也可以直接问我「上海今天天气怎么样」。"
+            )
+        elif wq.get("error"):
+            reply = str(wq["error"])
+        else:
+            reply = format_weather_chat_reply(wq.get("snapshot") or {})
     elif route_intent == "device_probe":
         probe = state.get("device_probe_payload") or {}
         mode = probe.get("mode")
@@ -2070,6 +2193,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_node("casual_chat_node", casual_chat_node)
     builder.add_node("query_node", query_node)
     builder.add_node("workspace_query_node", workspace_query_node)
+    builder.add_node("weather_query_node", weather_query_node)
     builder.add_node("knowledge_recall_node", knowledge_recall_node)
     builder.add_node("device_probe_node", device_probe_node)
     builder.add_node("device_approval_node", device_approval_node)
@@ -2095,6 +2219,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
             "casual_chat_node": "casual_chat_node",
             "query_node": "query_node",
             "workspace_query_node": "workspace_query_node",
+            "weather_query_node": "weather_query_node",
             "knowledge_recall_node": "knowledge_recall_node",
             "device_probe_node": "device_probe_node",
             "analytics_node": "analytics_node",
@@ -2104,6 +2229,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
     builder.add_edge("casual_chat_node", "reply_node")
     builder.add_edge("query_node", "reply_node")
     builder.add_edge("workspace_query_node", "reply_node")
+    builder.add_edge("weather_query_node", "reply_node")
     builder.add_edge("knowledge_recall_node", "reply_node")
     builder.add_conditional_edges(
       "device_probe_node",
