@@ -30,6 +30,9 @@ import type {
   UserIntegrationItem,
   UserProfileSettings,
   VoiceJobRecord,
+  WeatherCityCandidate,
+  WeatherPreviewResponse,
+  WeatherTestPushResponse,
   WeeklyAnalyticsResponse,
   WeeklyPlanResponse,
   WeeklyReportResponse,
@@ -244,6 +247,46 @@ export async function startGithubOAuth(): Promise<GithubOAuthStartResponse> {
   const res = await apiFetch("/api/settings/oauth/github/start");
   if (!res.ok) {
     throw new Error(await readFriendlyError(res, "获取 GitHub 授权地址失败"));
+  }
+  return res.json();
+}
+
+export async function searchWeatherCity(query: string): Promise<WeatherCityCandidate[]> {
+  const res = await apiFetch(`/api/settings/weather/search-city?q=${encodeURIComponent(query)}`);
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "搜索城市失败，请稍后重试"));
+  }
+  const data = (await res.json()) as { cities?: WeatherCityCandidate[] };
+  return data.cities ?? [];
+}
+
+export async function fetchWeatherPreview(params?: {
+  lat?: number;
+  lon?: number;
+  city?: string;
+}): Promise<WeatherPreviewResponse> {
+  const sp = new URLSearchParams();
+  if (params?.lat !== undefined && params?.lon !== undefined) {
+    sp.set("lat", String(params.lat));
+    sp.set("lon", String(params.lon));
+  }
+  if (params?.city) {
+    sp.set("city", params.city);
+  }
+  const qs = sp.toString();
+  const res = await apiFetch(`/api/settings/weather/preview${qs ? `?${qs}` : ""}`);
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "拉取实时天气失败"));
+  }
+  return res.json();
+}
+
+export async function sendWeatherTestPush(): Promise<WeatherTestPushResponse> {
+  const res = await apiFetch("/api/settings/weather/test-push", {
+    method: "POST",
+  });
+  if (!res.ok) {
+    throw new Error(await readFriendlyError(res, "发送天气测试通知失败"));
   }
   return res.json();
 }
@@ -771,6 +814,7 @@ export async function subscribeNotifications(
             eventName === "rollover" ||
             eventName === "voice_transcribed" ||
             eventName === "briefing" ||
+            eventName === "weather" ||
             eventName === "notification"
           ) {
             onServerPush?.({

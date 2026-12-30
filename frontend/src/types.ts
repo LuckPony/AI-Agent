@@ -32,13 +32,46 @@ export interface AdminResetPasswordResponse {
 }
 
 export interface UserIntegrationItem {
-  provider: "github" | "notion" | "device_probe" | "feishu" | string;
+  provider: "github" | "notion" | "device_probe" | "feishu" | "weather" | string;
   configured: boolean;
   has_secret: boolean;
   secret_mask: string | null;
   is_enabled: boolean;
   config: Record<string, unknown>;
   updated_at: string | null;
+}
+
+export interface WeatherCityCandidate {
+  name: string;
+  region: string;
+  country: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface WeatherPreviewResponse {
+  city_name: string;
+  latitude: number;
+  longitude: number;
+  current_temp_c: number;
+  temp_max_c: number;
+  temp_min_c: number;
+  wind_speed_ms: number;
+  wind_level: string;
+  current_label: string;
+  daily_label: string;
+  icon: string;
+  precipitation_prob_max: number;
+  title: string;
+  body: string;
+  updated_at: string;
+}
+
+export interface WeatherTestPushResponse {
+  title: string;
+  body: string;
+  delivered_web_push: boolean;
+  delivered_sse: boolean;
 }
 
 export interface UserProfileSettings {

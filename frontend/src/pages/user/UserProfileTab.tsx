@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CloudSun,
   Copy,
   Download,
   ExternalLink,
@@ -17,15 +18,22 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  MapPin,
+  Mic,
   Monitor,
   Pencil,
+  Search,
   SlidersHorizontal,
   Smartphone,
   Unlink,
+  Wind,
   X,
 } from "lucide-react";
 import {
   deleteIntegration,
+  fetchWeatherPreview,
+  searchWeatherCity,
+  sendWeatherTestPush,
   startGithubOAuth,
   upsertIntegration,
 } from "../../api/chat";
@@ -42,6 +50,8 @@ import type {
   EventRecord,
   GithubOAuthStartResponse,
   UserProfileSettings,
+  WeatherCityCandidate,
+  WeatherPreviewResponse,
 } from "../../types";
 import { navigateTo } from "../navigation";
 
@@ -88,8 +98,20 @@ export function UserProfileTab({
   const [showPrefModal, setShowPrefModal] = useState(false);
   const [showGithubModal, setShowGithubModal] = useState(false);
   const [showCalendarModal, setShowCalendarModal] = useState(false);
+  const [showWeatherModal, setShowWeatherModal] = useState(false);
   const [showPairModal, setShowPairModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
+
+  const [weatherEnabled, setWeatherEnabled] = useState(true);
+  const [weatherCityQuery, setWeatherCityQuery] = useState("");
+  const [weatherCityName, setWeatherCityName] = useState("");
+  const [weatherLat, setWeatherLat] = useState<number | null>(null);
+  const [weatherLon, setWeatherLon] = useState<number | null>(null);
+  const [weatherCandidates, setWeatherCandidates] = useState<WeatherCityCandidate[]>([]);
+  const [weatherPreview, setWeatherPreview] = useState<WeatherPreviewResponse | null>(null);
+  const [weatherBusy, setWeatherBusy] = useState(false);
+  const [weatherHint, setWeatherHint] = useState<string | null>(null);
+  const [ghHint, setGhHint] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState("");
   const [capacityHours, setCapacityHours] = useState(8);
@@ -129,6 +151,8 @@ export function UserProfileTab({
 
   const ghInt = profile?.integrations.find((i) => i.provider === "github");
   const feishuInt = profile?.integrations.find((i) => i.provider === "feishu");
+  const weatherInt = profile?.integrations.find((i) => i.provider === "weather");
+  const weatherSavedCity = String(weatherInt?.config?.city_name ?? "").trim();
   const ghLogin = String(ghInt?.config?.github_login ?? "").trim();
   const isAdmin = profile?.role === "admin";
   const onlineDeviceCount = myDevices.filter((d) => d.is_online).length;
@@ -142,9 +166,180 @@ export function UserProfileTab({
     setShowPrefModal(true);
   };
 
+  const handleOpenWeather = () => {
+    const cfg = (weatherInt?.config ?? {}) as Record<string, unknown>;
+    const savedCity = String(cfg.city_name ?? "").trim();
+    const savedLat = typeof cfg.latitude === "number" ? cfg.latitude : Number(cfg.latitude);
+    const savedLon = typeof cfg.longitude === "number" ? cfg.longitude : Number(cfg.longitude);
+    const hasCoords = Number.isFinite(savedLat) && Number.isFinite(savedLon) && weatherInt?.configured;
+    setWeatherEnabled(weatherInt?.configured ? Boolean(weatherInt.is_enabled) : true);
+    setWeatherCityName(savedCity);
+    setWeatherCityQuery(savedCity);
+    setWeatherLat(hasCoords ? savedLat : null);
+    setWeatherLon(hasCoords ? savedLon : null);
+    setWeatherCandidates([]);
+    setWeatherHint(null);
+    setWeatherPreview(null);
+    setShowWeatherModal(true);
+    if (hasCoords) {
+      void fetchWeatherPreview({ lat: savedLat, lon: savedLon, city: savedCity })
+        .then(setWeatherPreview)
+        .catch(() => null);
+    }
+  };
+
+  const handleLocateWeather = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setWeatherHint("当前浏览器不支持定位，请直接搜索城市名称。");
+      return;
+    }
+    setWeatherBusy(true);
+    setWeatherHint("正在请求位置权限...");
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        const label = weatherCityName.trim() || "当前定位";
+        setWeatherLat(lat);
+        setWeatherLon(lon);
+        setWeatherCityName(label);
+        setWeatherCandidates([]);
+        try {
+          const preview = await fetchWeatherPreview({ lat, lon, city: label });
+          setWeatherPreview(preview);
+          setWeatherHint("已获取位置与实时天气，点击「保存并开启提醒」即可生效。");
+        } catch (err) {
+          setWeatherHint(err instanceof Error ? err.message : "获取实时天气失败");
+        } finally {
+          setWeatherBusy(false);
+        }
+      },
+      (err) => {
+        setWeatherBusy(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setWeatherHint("未允许定位权限，可直接在下方搜索城市名称，同样精准推送天气。");
+        } else {
+          setWeatherHint("定位超时或失败，可直接在下方搜索城市名称。");
+        }
+      },
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 }
+    );
+  };
+
+  const handleSearchWeatherCity = async () => {
+    const q = weatherCityQuery.trim();
+    if (!q) {
+      setWeatherHint("请输入城市名，例如：上海、杭州、北京");
+      return;
+    }
+    setWeatherBusy(true);
+    setWeatherHint(null);
+    try {
+      const list = await searchWeatherCity(q);
+      setWeatherCandidates(list);
+      if (list.length === 0) {
+        setWeatherHint("未找到匹配城市，请尝试输入完整城市中文或拼音。");
+      }
+    } catch (err) {
+      setWeatherHint(err instanceof Error ? err.message : "搜索城市失败");
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
+  const handlePickWeatherCity = async (item: WeatherCityCandidate) => {
+    setWeatherCityName(item.name);
+    setWeatherCityQuery(item.name);
+    setWeatherLat(item.latitude);
+    setWeatherLon(item.longitude);
+    setWeatherCandidates([]);
+    setWeatherBusy(true);
+    setWeatherHint(null);
+    try {
+      const preview = await fetchWeatherPreview({
+        lat: item.latitude,
+        lon: item.longitude,
+        city: item.name,
+      });
+      setWeatherPreview(preview);
+    } catch (err) {
+      setWeatherHint(err instanceof Error ? err.message : "拉取天气预览失败");
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
+  const handleSaveWeather = async () => {
+    if (weatherLat === null || weatherLon === null) {
+      setWeatherHint("请先点击「定位当前位置」或搜索并选中一个城市。");
+      return;
+    }
+    setWeatherBusy(true);
+    setWeatherHint(null);
+    try {
+      await upsertIntegration("weather", {
+        config: {
+          city_name: weatherCityName.trim() || "当前位置",
+          latitude: weatherLat,
+          longitude: weatherLon,
+          timezone: "Asia/Shanghai",
+          morning_hour: 7,
+          noon_hour: 12,
+          evening_hour: 17,
+        },
+        is_enabled: weatherEnabled,
+      });
+      onRefreshProfile();
+      setWeatherHint(
+        weatherEnabled
+          ? "已保存！每天 07:00、12:00、17:00 将为你自动推送天气提醒。"
+          : "已保存位置并暂停定时天气提醒。"
+      );
+    } catch (err) {
+      setWeatherHint(err instanceof Error ? err.message : "保存天气设置失败");
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
+  const handleTestWeatherPush = async () => {
+    if (weatherLat === null || weatherLon === null) {
+      setWeatherHint("请先保存城市位置后再测试推送。");
+      return;
+    }
+    setWeatherBusy(true);
+    setWeatherHint(null);
+    try {
+      await upsertIntegration("weather", {
+        config: {
+          city_name: weatherCityName.trim() || "当前位置",
+          latitude: weatherLat,
+          longitude: weatherLon,
+          timezone: "Asia/Shanghai",
+          morning_hour: 7,
+          noon_hour: 12,
+          evening_hour: 17,
+        },
+        is_enabled: weatherEnabled,
+      });
+      onRefreshProfile();
+      const res = await sendWeatherTestPush();
+      setWeatherHint(
+        res.delivered_web_push
+          ? "已通过真实后台推送发出当前天气通知！可以锁屏查看。"
+          : "已生成天气提醒并在应用内下发；若要锁屏收到，请先在「手机系统日历与通知提醒」里开启系统通知。"
+      );
+    } catch (err) {
+      setWeatherHint(err instanceof Error ? err.message : "发送测试天气通知失败");
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
   const handleOpenGithub = async () => {
     setGhRepo(String(ghInt?.config?.repo ?? ""));
     setGhToken("");
+    setGhHint(null);
     setShowManualGhToken(false);
     setShowAdminOAuthGuide(false);
     setConfirmUnbindGh(false);
@@ -168,7 +363,7 @@ export function UserProfileTab({
       setShowGithubModal(false);
       onRefreshProfile();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "解除绑定失败");
+      setGhHint(err instanceof Error ? err.message : "解除绑定失败");
     } finally {
       setUnbindingGh(false);
     }
@@ -211,7 +406,7 @@ export function UserProfileTab({
       setShowGithubModal(false);
       onRefreshProfile();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "保存 GitHub 绑定失败");
+      setGhHint(err instanceof Error ? err.message : "保存 GitHub 绑定失败");
     } finally {
       setSaving(false);
     }
@@ -303,7 +498,7 @@ export function UserProfileTab({
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      alert("当前环境不支持自动复制，请长按手动复制。");
+      setNotifHint("当前环境不支持自动复制，请长按手动复制。");
     }
   };
 
@@ -478,6 +673,36 @@ export function UserProfileTab({
               </div>
               <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-[#6B7280]">
                 设置
+                <ChevronRight className="h-3 w-3" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenWeather}
+              className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-slate-50"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                  <CloudSun className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-[#111827]">每日天气与定时提醒</div>
+                  <div className="text-[11px] text-[#6B7280]">
+                    {weatherInt?.configured && weatherInt.is_enabled
+                      ? `已订阅 ${weatherSavedCity || "当前位置"} · 每天 07:00 / 12:00 / 17:00`
+                      : "每天 7 / 12 / 17 点推送晴雨、风速与温度"}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                  weatherInt?.configured && weatherInt.is_enabled
+                    ? "bg-emerald-50 text-[#10B981]"
+                    : "bg-sky-50 text-sky-600"
+                }`}
+              >
+                {weatherInt?.configured && weatherInt.is_enabled ? "已开启" : "去设置"}
                 <ChevronRight className="h-3 w-3" />
               </span>
             </button>
@@ -771,6 +996,172 @@ export function UserProfileTab({
                   {feishuInt?.configured ? "修改" : "去配置"}
                 </button>
               </div>
+              {/* 通道 4：语音麦克风永久免重复授权指引 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <Mic className="h-4 w-4 text-[#2563EB]" />
+                  <span>4. 语音麦克风一次授权说明</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  在单次语音会话内，助手已自动复用麦克风不再反复弹窗；若希望跨天重开也永久免询问，请在浏览器中修改一次：
+                  <br />• <strong>iPhone</strong>：在 Safari 打开本站点 → 点地址栏左侧「AA/设置」→「网站设置」→「麦克风」→ 选<strong>允许</strong>。
+                  <br />• <strong>安卓</strong>：点地址栏左侧图标 →「权限」→「麦克风」→ 选<strong>允许</strong>。
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 每日天气与定时提醒弹窗 */}
+      {showWeatherModal && (
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
+          onClick={() => setShowWeatherModal(false)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CloudSun className="h-5 w-5 text-sky-500" />
+                <h3 className="text-base font-bold text-[#111827]">每日天气与定时提醒</h3>
+              </div>
+              <button type="button" onClick={() => setShowWeatherModal(false)}>
+                <X className="h-4 w-4 text-[#6B7280]" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="leading-relaxed text-[#6B7280]">
+                每天 <strong>07:00、12:00、17:00</strong> 自动检查并推送：晴雨阴状况、风速与风力等级、最高/最低温及当前温度（无需付费 API 密钥）。
+              </p>
+
+              <button
+                type="button"
+                disabled={weatherBusy}
+                onClick={handleLocateWeather}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2.5 text-xs font-semibold text-white transition hover:bg-sky-700 disabled:opacity-50"
+              >
+                <MapPin className="h-4 w-4" />
+                <span>授权定位获取当前位置</span>
+              </button>
+
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <label className="mb-1.5 block text-[11px] font-medium text-[#6B7280]">
+                  或直接搜索城市（免定位权限）
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={weatherCityQuery}
+                    onChange={(e) => setWeatherCityQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSearchWeatherCity();
+                      }
+                    }}
+                    placeholder="例如：上海 / 杭州 / 北京"
+                    className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={weatherBusy}
+                    onClick={() => void handleSearchWeatherCity()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#111827] px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    搜索
+                  </button>
+                </div>
+                {weatherCandidates.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {weatherCandidates.map((item) => (
+                      <button
+                        key={`${item.name}-${item.latitude}-${item.longitude}`}
+                        type="button"
+                        onClick={() => void handlePickWeatherCity(item)}
+                        className="rounded-full border border-sky-200 bg-white px-2.5 py-1 text-[11px] text-sky-700 transition hover:bg-sky-50"
+                      >
+                        {item.name}
+                        {item.region ? ` · ${item.region.split(" · ")[0]}` : ""}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {weatherLat !== null && weatherLon !== null && (
+                  <div className="mt-2 text-[11px] text-[#6B7280]">
+                    已选：<strong className="text-[#111827]">{weatherCityName || "当前位置"}</strong>（{weatherLat.toFixed(2)}, {weatherLon.toFixed(2)}）
+                  </div>
+                )}
+              </div>
+
+              {weatherPreview && (
+                <div className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/90 to-blue-50/60 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] text-sky-700">{weatherPreview.city_name} · 实时预览</div>
+                      <div className="mt-0.5 text-lg font-bold text-[#0F172A]">
+                        {weatherPreview.icon} {weatherPreview.current_temp_c.toFixed(1)}°C
+                        <span className="ml-2 text-xs font-medium text-slate-600">
+                          今天{weatherPreview.daily_label}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-right text-[11px] text-slate-600">
+                      <div>最高 {weatherPreview.temp_max_c.toFixed(1)}°C</div>
+                      <div>最低 {weatherPreview.temp_min_c.toFixed(1)}°C</div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-700">
+                    <Wind className="h-3.5 w-3.5 text-sky-600" />
+                    <span>
+                      风速 {weatherPreview.wind_speed_ms.toFixed(1)} m/s（{weatherPreview.wind_level}）
+                    </span>
+                    {weatherPreview.precipitation_prob_max > 0 && (
+                      <span className="ml-auto text-sky-700">
+                        降水概率 {weatherPreview.precipitation_prob_max}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2.5">
+                <span className="font-medium text-[#111827]">启用 07:00 / 12:00 / 17:00 推送</span>
+                <input
+                  type="checkbox"
+                  checked={weatherEnabled}
+                  onChange={(e) => setWeatherEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-[#2563EB]"
+                />
+              </label>
+
+              {weatherHint && (
+                <p className="rounded-xl bg-sky-50 px-3 py-2 text-[11px] text-sky-800">
+                  {weatherHint}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() => void handleSaveWeather()}
+                  className="rounded-xl bg-[#2563EB] py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {weatherBusy ? "处理中..." : "保存并开启提醒"}
+                </button>
+                <button
+                  type="button"
+                  disabled={weatherBusy || weatherLat === null}
+                  onClick={() => void handleTestWeatherPush()}
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 py-2.5 text-xs font-semibold text-emerald-700 disabled:opacity-50"
+                >
+                  发一条测试通知
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -986,6 +1377,12 @@ export function UserProfileTab({
               )}
             </div>
 
+            {ghHint && (
+              <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                {ghHint}
+              </p>
+            )}
+
             <button
               type="button"
               disabled={saving}
@@ -1054,6 +1451,172 @@ export function UserProfileTab({
                   </div>
                 ))
               )}
+              {/* 通道 4：语音麦克风永久免重复授权指引 */}
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5">
+                <div className="flex items-center gap-2 font-semibold text-[#111827]">
+                  <Mic className="h-4 w-4 text-[#2563EB]" />
+                  <span>4. 语音麦克风一次授权说明</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
+                  在单次语音会话内，助手已自动复用麦克风不再反复弹窗；若希望跨天重开也永久免询问，请在浏览器中修改一次：
+                  <br />• <strong>iPhone</strong>：在 Safari 打开本站点 → 点地址栏左侧「AA/设置」→「网站设置」→「麦克风」→ 选<strong>允许</strong>。
+                  <br />• <strong>安卓</strong>：点地址栏左侧图标 →「权限」→「麦克风」→ 选<strong>允许</strong>。
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 每日天气与定时提醒弹窗 */}
+      {showWeatherModal && (
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/35 p-4"
+          onClick={() => setShowWeatherModal(false)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CloudSun className="h-5 w-5 text-sky-500" />
+                <h3 className="text-base font-bold text-[#111827]">每日天气与定时提醒</h3>
+              </div>
+              <button type="button" onClick={() => setShowWeatherModal(false)}>
+                <X className="h-4 w-4 text-[#6B7280]" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="leading-relaxed text-[#6B7280]">
+                每天 <strong>07:00、12:00、17:00</strong> 自动检查并推送：晴雨阴状况、风速与风力等级、最高/最低温及当前温度（无需付费 API 密钥）。
+              </p>
+
+              <button
+                type="button"
+                disabled={weatherBusy}
+                onClick={handleLocateWeather}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2.5 text-xs font-semibold text-white transition hover:bg-sky-700 disabled:opacity-50"
+              >
+                <MapPin className="h-4 w-4" />
+                <span>授权定位获取当前位置</span>
+              </button>
+
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <label className="mb-1.5 block text-[11px] font-medium text-[#6B7280]">
+                  或直接搜索城市（免定位权限）
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={weatherCityQuery}
+                    onChange={(e) => setWeatherCityQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSearchWeatherCity();
+                      }
+                    }}
+                    placeholder="例如：上海 / 杭州 / 北京"
+                    className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={weatherBusy}
+                    onClick={() => void handleSearchWeatherCity()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#111827] px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    搜索
+                  </button>
+                </div>
+                {weatherCandidates.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {weatherCandidates.map((item) => (
+                      <button
+                        key={`${item.name}-${item.latitude}-${item.longitude}`}
+                        type="button"
+                        onClick={() => void handlePickWeatherCity(item)}
+                        className="rounded-full border border-sky-200 bg-white px-2.5 py-1 text-[11px] text-sky-700 transition hover:bg-sky-50"
+                      >
+                        {item.name}
+                        {item.region ? ` · ${item.region.split(" · ")[0]}` : ""}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {weatherLat !== null && weatherLon !== null && (
+                  <div className="mt-2 text-[11px] text-[#6B7280]">
+                    已选：<strong className="text-[#111827]">{weatherCityName || "当前位置"}</strong>（{weatherLat.toFixed(2)}, {weatherLon.toFixed(2)}）
+                  </div>
+                )}
+              </div>
+
+              {weatherPreview && (
+                <div className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/90 to-blue-50/60 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] text-sky-700">{weatherPreview.city_name} · 实时预览</div>
+                      <div className="mt-0.5 text-lg font-bold text-[#0F172A]">
+                        {weatherPreview.icon} {weatherPreview.current_temp_c.toFixed(1)}°C
+                        <span className="ml-2 text-xs font-medium text-slate-600">
+                          今天{weatherPreview.daily_label}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-right text-[11px] text-slate-600">
+                      <div>最高 {weatherPreview.temp_max_c.toFixed(1)}°C</div>
+                      <div>最低 {weatherPreview.temp_min_c.toFixed(1)}°C</div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-700">
+                    <Wind className="h-3.5 w-3.5 text-sky-600" />
+                    <span>
+                      风速 {weatherPreview.wind_speed_ms.toFixed(1)} m/s（{weatherPreview.wind_level}）
+                    </span>
+                    {weatherPreview.precipitation_prob_max > 0 && (
+                      <span className="ml-auto text-sky-700">
+                        降水概率 {weatherPreview.precipitation_prob_max}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2.5">
+                <span className="font-medium text-[#111827]">启用 07:00 / 12:00 / 17:00 推送</span>
+                <input
+                  type="checkbox"
+                  checked={weatherEnabled}
+                  onChange={(e) => setWeatherEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-[#2563EB]"
+                />
+              </label>
+
+              {weatherHint && (
+                <p className="rounded-xl bg-sky-50 px-3 py-2 text-[11px] text-sky-800">
+                  {weatherHint}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() => void handleSaveWeather()}
+                  className="rounded-xl bg-[#2563EB] py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {weatherBusy ? "处理中..." : "保存并开启提醒"}
+                </button>
+                <button
+                  type="button"
+                  disabled={weatherBusy || weatherLat === null}
+                  onClick={() => void handleTestWeatherPush()}
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 py-2.5 text-xs font-semibold text-emerald-700 disabled:opacity-50"
+                >
+                  发一条测试通知
+                </button>
+              </div>
             </div>
           </div>
         </div>
