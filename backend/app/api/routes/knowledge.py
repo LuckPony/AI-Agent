@@ -21,6 +21,7 @@ from app.schemas.knowledge import (
     ReflectionRead,
     VoiceJobRead,
 )
+from app.services.asr_service import normalize_audio_meta
 from app.services.mcp_client import mcp_client
 from app.workers.arq_worker import enqueue_voice_job
 
@@ -126,8 +127,7 @@ async def upload_voice_note(
     if len(audio_bytes) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="语音文件不能超过 25MB。")
 
-    content_type = audio.content_type or "audio/webm"
-    filename = audio.filename or "voice.webm"
+    filename, content_type = normalize_audio_meta(audio.filename, audio.content_type)
     object_key = await storage_service.upload_bytes(
         data=audio_bytes,
         content_type=content_type,
@@ -144,7 +144,7 @@ async def upload_voice_note(
         event_id=event_id,
         owner_username=current_user,
     )
-    dispatch_mode = await enqueue_voice_job(job.id)
+    dispatch_mode = await enqueue_voice_job(job.id, preloaded_audio=audio_bytes)
     read_model = VoiceJobRead.model_validate(job)
     read_model.dispatch_mode = dispatch_mode
     return read_model
