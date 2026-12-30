@@ -9,6 +9,7 @@ import {
   fetchMonthlyCalendar,
   fetchTodayRollover,
   fetchUserProfile,
+  fetchVoiceJob,
   fetchWeeklyAnalytics,
   fetchWeeklyPlan,
   generateWeeklyReport,
@@ -43,6 +44,26 @@ import { UserProfileTab } from "./user/UserProfileTab";
 import { UserWeeklyTab } from "./user/UserWeeklyTab";
 
 type UserTabKey = "chat" | "weekly" | "analytics" | "profile";
+
+function inferVoiceUploadMeta(rawMimeType: string): { filename: string; contentType: string } {
+  const cleanMime = (rawMimeType || "").split(";")[0].trim().toLowerCase();
+  if (cleanMime === "audio/mp4" || cleanMime === "audio/x-m4a" || cleanMime === "audio/m4a") {
+    return { filename: "voice.m4a", contentType: "audio/mp4" };
+  }
+  if (cleanMime === "audio/aac") {
+    return { filename: "voice.m4a", contentType: "audio/aac" };
+  }
+  if (cleanMime === "audio/ogg" || cleanMime === "audio/opus") {
+    return { filename: "voice.ogg", contentType: cleanMime };
+  }
+  if (cleanMime === "audio/wav" || cleanMime === "audio/x-wav") {
+    return { filename: "voice.wav", contentType: "audio/wav" };
+  }
+  if (cleanMime === "audio/mpeg" || cleanMime === "audio/mp3") {
+    return { filename: "voice.mp3", contentType: "audio/mpeg" };
+  }
+  return { filename: "voice.webm", contentType: "audio/webm" };
+}
 
 async function dispatchBrowserNotification(
   title: string,
@@ -118,15 +139,27 @@ export function UserAppShell() {
   const recordTimerRef = useRef<number | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const voiceJobToMsgRef = useRef<Map<string, string>>(new Map());
+  const voiceJobStartedAtRef = useRef<Map<string, number>>(new Map());
+  const handledVoiceJobsRef = useRef<Set<string>>(new Set());
+  const voicePollInFlightRef = useRef<Set<string>>(new Set());
+  const voicePollTimerRef = useRef<number | null>(null);
   const pendingVoiceResultsRef = useRef<
     Map<string, { status: string; transcript: string; errorMessage: string }>
   >(new Map());
   const chatAbortRef = useRef<AbortController | null>(null);
 
+  const stopVoicePolling = () => {
+    if (voicePollTimerRef.current !== null) {
+      window.clearInterval(voicePollTimerRef.current);
+      voicePollTimerRef.current = null;
+    }
+  };
+
   // 切换账号或退出登录时彻底清空所有租户本地状态与进行中的流式请求，防止跨用户串数据
   useEffect(() => {
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
+    stopVoicePolling();
     setWeeklyReport(null);
     setOauthNotice(null);
     setReflectTarget(null);
@@ -135,8 +168,17 @@ export function UserAppShell() {
     setAnalyticsWeekOffset(0);
     setIsSending(false);
     voiceJobToMsgRef.current.clear();
+    voiceJobStartedAtRef.current.clear();
+    handledVoiceJobsRef.current.clear();
+    voicePollInFlightRef.current.clear();
     pendingVoiceResultsRef.current.clear();
   }, [token, username]);
+
+  useEffect(() => {
+    return () => {
+      stopVoicePolling();
+    };
+  }, []);
 
   useEffect(() => {
     if (token && role === "admin") {
@@ -315,28 +357,96 @@ export function UserAppShell() {
   >(() => {});
 
   applyVoiceTranscriptRef.current = (jobId, status, transcript, errorMessage) => {
+    if (handledVoiceJobsRef.current.has(jobId)) {
+      return;
+    }
     const msgId = voiceJobToMsgRef.current.get(jobId);
     if (!msgId) {
       pendingVoiceResultsRef.current.set(jobId, { status, transcript, errorMessage });
       return;
     }
+    handledVoiceJobsRef.current.add(jobId);
     voiceJobToMsgRef.current.delete(jobId);
+    voiceJobStartedAtRef.current.delete(jobId);
+    pendingVoiceResultsRef.current.delete(jobId);
+    if (voiceJobToMsgRef.current.size === 0) {
+      stopVoicePolling();
+    }
 
     if (status === "completed" && transcript) {
       updateMessage(msgId, (m) => ({
         ...m,
         content: transcript,
-        voiceNote: m.voiceNote ? { ...m.voiceNote, status: "done", transcript } : null,
+        voiceNote: m.voiceNote ? { ...m.voiceNote, jobId, status: "done", transcript } : null,
       }));
       void dispatchAssistantTurn(transcript, null);
     } else {
       updateMessage(msgId, (m) => ({
         ...m,
         voiceNote: m.voiceNote
-          ? { ...m.voiceNote, status: "failed", error: errorMessage || "语音识别失败" }
+          ? { ...m.voiceNote, jobId, status: "failed", error: errorMessage || "语音识别失败" }
           : null,
       }));
     }
+  };
+
+  const syncPendingVoiceJobsRef = useRef<() => Promise<void>>(async () => {});
+
+  syncPendingVoiceJobsRef.current = async () => {
+    const entries = Array.from(voiceJobToMsgRef.current.entries());
+    if (entries.length === 0) {
+      stopVoicePolling();
+      return;
+    }
+    const now = Date.now();
+    await Promise.all(
+      entries.map(async ([jobId]) => {
+        if (handledVoiceJobsRef.current.has(jobId) || voicePollInFlightRef.current.has(jobId)) {
+          return;
+        }
+        const startedAt = voiceJobStartedAtRef.current.get(jobId) ?? now;
+        if (now - startedAt > 65_000) {
+          applyVoiceTranscriptRef.current(
+            jobId,
+            "failed",
+            "",
+            "语音转写等待超时，请重试或改用文字输入。"
+          );
+          return;
+        }
+        voicePollInFlightRef.current.add(jobId);
+        try {
+          const job = await fetchVoiceJob(jobId);
+          if (job.status === "completed" && (job.transcript ?? "").trim()) {
+            applyVoiceTranscriptRef.current(jobId, "completed", (job.transcript ?? "").trim(), "");
+          } else if (job.status === "failed") {
+            applyVoiceTranscriptRef.current(
+              jobId,
+              "failed",
+              "",
+              job.error_message || "语音识别失败"
+            );
+          }
+        } catch {
+          // 临时网络抖动忽略，等待下一次轮询或回到前台继续补偿
+        } finally {
+          voicePollInFlightRef.current.delete(jobId);
+        }
+      })
+    );
+  };
+
+  const ensureVoicePolling = () => {
+    if (voicePollTimerRef.current !== null) return;
+    voicePollTimerRef.current = window.setInterval(() => {
+      if (voiceJobToMsgRef.current.size === 0) {
+        stopVoicePolling();
+        return;
+      }
+      if (document.visibilityState === "visible") {
+        void syncPendingVoiceJobsRef.current();
+      }
+    }, 1500);
   };
 
   useEffect(() => {
@@ -347,8 +457,12 @@ export function UserAppShell() {
     let lastPushSyncAt = 0;
 
     const handleStatus = (connected: boolean) => {
+      const reconnected = connected && !streamConnected;
       streamConnected = connected;
       setNotifConnected(connected);
+      if (reconnected && voiceJobToMsgRef.current.size > 0) {
+        void syncPendingVoiceJobsRef.current();
+      }
     };
 
     const syncWebPush = (force = false) => {
@@ -414,6 +528,10 @@ export function UserAppShell() {
         const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
         if (!streamConnected || awayMs > 30_000) {
           startStream();
+        }
+        // 切回前台时立即补偿查询未完成的语音转写任务，防止后台 SSE 断开导致永远转圈
+        if (voiceJobToMsgRef.current.size > 0) {
+          void syncPendingVoiceJobsRef.current();
         }
         syncWebPush(false);
       }
@@ -481,7 +599,12 @@ export function UserAppShell() {
         return;
       }
 
-      const recorder = new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
       audioChunksRef.current = [];
       recordStartRef.current = Date.now();
 
@@ -501,9 +624,8 @@ export function UserAppShell() {
           return;
         }
 
-        const audioBlob = new Blob(audioChunksRef.current, {
-          type: recorder.mimeType || "audio/webm",
-        });
+        const { filename, contentType } = inferVoiceUploadMeta(recorder.mimeType || "audio/webm");
+        const audioBlob = new Blob(audioChunksRef.current, { type: contentType });
         if (audioBlob.size === 0) return;
 
         const durationSeconds = Math.max(1, Math.round(elapsedMs / 1000));
@@ -516,8 +638,13 @@ export function UserAppShell() {
           voiceNote: { durationSeconds, audioUrl, status: "processing" },
         });
         try {
-          const job = await uploadVoiceNote(audioBlob, "voice.webm", "chat");
+          const job = await uploadVoiceNote(audioBlob, filename, "chat");
           voiceJobToMsgRef.current.set(job.id, voiceMsgId);
+          voiceJobStartedAtRef.current.set(job.id, Date.now());
+          updateMessage(voiceMsgId, (m) => ({
+            ...m,
+            voiceNote: m.voiceNote ? { ...m.voiceNote, jobId: job.id } : null,
+          }));
           const early = pendingVoiceResultsRef.current.get(job.id);
           if (early) {
             pendingVoiceResultsRef.current.delete(job.id);
@@ -527,6 +654,8 @@ export function UserAppShell() {
               early.transcript,
               early.errorMessage
             );
+          } else {
+            ensureVoicePolling();
           }
         } catch (err) {
           updateMessage(voiceMsgId, (m) => ({
