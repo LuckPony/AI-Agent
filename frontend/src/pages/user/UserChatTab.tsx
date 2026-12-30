@@ -163,6 +163,7 @@ interface UserChatTabProps {
   onStartVoiceRecord: () => void;
   onStopVoiceRecord: (cancelled: boolean) => void;
   onPlayVoice: (msgId: string, audioUrl?: string) => void;
+  onRetryVoice?: (msgId: string) => void;
   onOpenRollover: () => void;
   onApprovalDecision: (msgId: string, approval: PendingApproval, decision: ApprovalDecision) => void;
   onRolloverAction: (msgId: string, eventId: string, action: RolloverAction) => void;
@@ -189,6 +190,7 @@ export function UserChatTab({
   onStartVoiceRecord,
   onStopVoiceRecord,
   onPlayVoice,
+  onRetryVoice,
   onOpenRollover,
   onApprovalDecision,
   onRolloverAction,
@@ -456,7 +458,27 @@ export function UserChatTab({
                       );
                     })()
                   ) : voice.status === "failed" ? (
-                    <span className="text-[#F43F5E]">{voice.error || "语音识别失败"}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[#F43F5E]">{voice.error || "语音识别失败"}</span>
+                      <div className="inline-flex items-center gap-1.5">
+                        {onRetryVoice && (
+                          <button
+                            type="button"
+                            onClick={() => onRetryVoice(msg.id)}
+                            className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-100"
+                          >
+                            重试
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setVoiceInputMode(false)}
+                          className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-200"
+                        >
+                          改打字
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <span>{voice.transcript}</span>
                   )}
