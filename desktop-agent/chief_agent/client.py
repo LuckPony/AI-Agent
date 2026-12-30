@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from typing import Any
@@ -207,6 +208,7 @@ class DesktopAgentRuntime:
     async def _main_loop(self) -> None:
         assert self._stop_event is not None and self._reconnect_event is not None
         backoff = 2
+        replaced_count = 0
 
         if not self.config.is_paired:
             self._schedule_pairing()
@@ -221,6 +223,8 @@ class DesktopAgentRuntime:
             hostname, os_info = get_host_metadata()
             self._emit_status("connecting", "正在连接云端服务...")
             self._reconnect_event.clear()
+            connected_at = 0.0
+            wait_override: float | None = None
 
             try:
                 async with websockets.connect(
@@ -253,7 +257,7 @@ class DesktopAgentRuntime:
                         self.config.device_name = str(ack["device_name"])
                         self.config.save()
 
-                    backoff = 2
+                    connected_at = time.monotonic()
                     self._emit_status(
                         "online",
                         f"在线 · {self.config.device_name}（{self.config.owner_username}）",
@@ -292,6 +296,7 @@ class DesktopAgentRuntime:
 
                 if self._reconnect_event.is_set() and not self._stop_event.is_set():
                     backoff = 2
+                    replaced_count = 0
                     continue
             except websockets.ConnectionClosed as exc:
                 if exc.code in {4001, 4003}:
@@ -302,21 +307,43 @@ class DesktopAgentRuntime:
                     self._emit_status("revoked", "设备凭证已失效或被解绑，请重新绑定")
                     self._emit_notify("设备已解绑", "该电脑凭证已失效或被账号解绑，如需继续使用请右键托盘重新绑定。")
                     continue
-                self._emit_status("connecting", f"连接断开，{backoff} 秒后自动重连...")
+                if exc.code == 4009:
+                    # 防止双实例或重复配置互相踢下线引发 2 秒重连风暴
+                    replaced_count += 1
+                    wait_override = float(min(15 * replaced_count, 60))
+                    self._emit_status(
+                        "connecting",
+                        f"连接已被另一实例接管，{int(wait_override)} 秒后重试...",
+                    )
+                    if replaced_count == 1:
+                        self._emit_notify(
+                            "检测到重复连接",
+                            "同一设备有另一实例接入，请检查是否多开了懂事助手或复制了相同配置文件；已自动降频重连。",
+                        )
+                else:
+                    if connected_at and (time.monotonic() - connected_at) >= 10.0:
+                        backoff = 2
+                        replaced_count = 0
+                    self._emit_status("connecting", f"连接断开，{backoff} 秒后自动重连...")
             except Exception as exc:
+                if connected_at and (time.monotonic() - connected_at) >= 10.0:
+                    backoff = 2
+                    replaced_count = 0
                 self._emit_status("connecting", f"重连中（{str(exc)[:40]}）...")
 
             if self._stop_event.is_set():
                 break
             if self._reconnect_event.is_set():
                 backoff = 2
+                replaced_count = 0
                 continue
 
+            sleep_seconds = wait_override if wait_override is not None else float(backoff)
             stop_wait = asyncio.create_task(self._stop_event.wait())
             reconn_wait = asyncio.create_task(self._reconnect_event.wait())
             done, pending = await asyncio.wait(
                 {stop_wait, reconn_wait},
-                timeout=float(backoff),
+                timeout=sleep_seconds,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             for p in pending:
@@ -324,5 +351,6 @@ class DesktopAgentRuntime:
             await asyncio.gather(*pending, return_exceptions=True)
             if reconn_wait in done:
                 backoff = 2
-            else:
+                replaced_count = 0
+            elif wait_override is None:
                 backoff = min(backoff * 2, 20)

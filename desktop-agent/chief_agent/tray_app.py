@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import subprocess
@@ -23,6 +24,38 @@ from chief_agent.tools import execute_tool
 
 _tk_lock = threading.Lock()
 _VER_RE = re.compile(r"^(?:desktop-)?v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
+_INSTANCE_MUTEX_HANDLE: int | None = None
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _acquire_single_instance_mutex(name: str = "Local\\DongshiChiefAgentSingleton") -> bool:
+    """在 Windows 下保证桌面端单实例运行，防止多开后互踢造成 WebSocket 2s 重连风暴。"""
+    global _INSTANCE_MUTEX_HANDLE
+    if os.name != "nt":
+        return True
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.CreateMutexW(None, False, name)
+        if not handle:
+            return True
+        last_err = ctypes.get_last_error()
+        if last_err == _ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        _INSTANCE_MUTEX_HANDLE = int(handle)
+        return True
+    except Exception:
+        return True
+
+
+def _release_single_instance_mutex() -> None:
+    global _INSTANCE_MUTEX_HANDLE
+    if os.name == "nt" and _INSTANCE_MUTEX_HANDLE:
+        try:
+            ctypes.WinDLL("kernel32").CloseHandle(_INSTANCE_MUTEX_HANDLE)
+        except Exception:
+            pass
+        _INSTANCE_MUTEX_HANDLE = None
 
 
 def _parse_semver(raw: str | None) -> tuple[int, int, int]:
@@ -423,6 +456,17 @@ class ChiefTrayApp:
         )
 
     def run(self) -> None:
-        self.runtime.start()
-        self._check_update(interactive=False)
-        self.icon.run()
+        if not _acquire_single_instance_mutex():
+            self._run_tk_dialog(
+                lambda _r: messagebox.showinfo(
+                    "懂事助手已在运行",
+                    "检测到懂事助手桌面端已在后台运行（请查看屏幕右下角系统托盘图标），无需重复打开。",
+                )
+            )
+            return
+        try:
+            self.runtime.start()
+            self._check_update(interactive=False)
+            self.icon.run()
+        finally:
+            _release_single_instance_mutex()

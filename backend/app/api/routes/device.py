@@ -491,14 +491,19 @@ async def device_agent_websocket(websocket: WebSocket) -> None:
                 continue
             msg_type = str(msg.get("type") or "")
             if msg_type == "heartbeat":
+                live_before = device_relay.get_session(device_id_str)
+                prev_dirs = list(live_before.allowed_dirs) if live_before is not None else None
                 device_relay.handle_incoming_message(device_id_str, msg)
                 new_dirs = msg.get("allowed_dirs")
                 if isinstance(new_dirs, list):
-                    async with AsyncSessionLocal() as session:
-                        await DeviceRepository(session).update_device_runtime(
-                            UUID(device_id_str),
-                            allowed_dirs=[str(x) for x in new_dirs],
-                        )
+                    normalized_dirs = [str(x) for x in new_dirs]
+                    # 仅在授权目录实际变更时写库，避免心跳周期与重连引发高频无效写入
+                    if prev_dirs != normalized_dirs:
+                        async with AsyncSessionLocal() as session:
+                            await DeviceRepository(session).update_device_runtime(
+                                UUID(device_id_str),
+                                allowed_dirs=normalized_dirs,
+                            )
                 await websocket.send_json({"type": "heartbeat_ack"})
             else:
                 device_relay.handle_incoming_message(device_id_str, msg)
