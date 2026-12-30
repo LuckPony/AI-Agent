@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  CloudSun,
   Cpu,
   FileText,
   GitCommitHorizontal,
@@ -41,11 +42,12 @@ import type {
 interface QuickChipItem {
   label: string;
   prompt: string;
-  icon: "calendar" | "cpu" | "check" | "report" | "git";
+  icon: "calendar" | "sun" | "cpu" | "check" | "report" | "git";
 }
 
 const QUICK_CHIPS: QuickChipItem[] = [
   { label: "今日安排", prompt: "今日安排", icon: "calendar" },
+  { label: "查天气", prompt: "今天天气怎么样？", icon: "sun" },
   { label: "电脑截屏", prompt: "帮我截个图看看电脑屏幕", icon: "cpu" },
   { label: "查电脑状态", prompt: "帮我查一下我的电脑状态", icon: "cpu" },
   { label: "读剪贴板", prompt: "帮我看看电脑剪贴板里有什么", icon: "check" },
@@ -123,6 +125,7 @@ const USER_NODE_LABELS: Record<string, string> = {
   casual_chat_node: "正在认真思考回复...",
   query_node: "正在查看你的日程...",
   workspace_query_node: "正在查看 GitHub 绑定与提交记录...",
+  weather_query_node: "正在查询实时天气...",
   knowledge_recall_node: "回忆上次复盘记录...",
   device_probe_node: "正在连接你的电脑...",
   device_approval_node: "等待你确认电脑操作...",
@@ -312,6 +315,8 @@ export function UserChatTab({
     switch (kind) {
       case "calendar":
         return <CalendarDays className="h-3.5 w-3.5 text-[#2563EB]" />;
+      case "sun":
+        return <CloudSun className="h-3.5 w-3.5 text-sky-500" />;
       case "cpu":
         return <Cpu className="h-3.5 w-3.5 text-[#10B981]" />;
       case "check":
