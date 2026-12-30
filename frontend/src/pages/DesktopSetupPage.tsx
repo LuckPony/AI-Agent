@@ -153,7 +153,7 @@ export function DesktopSetupPage() {
       await loadProfile();
       setSavedNotice(`已安全保存「${label}」绑定配置`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "保存失败");
+      setSavedNotice(`保存失败：${err instanceof Error ? err.message : "请稍后再试"}`);
     } finally {
       setBusyProvider(null);
     }

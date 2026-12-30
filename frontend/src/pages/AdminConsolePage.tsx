@@ -63,6 +63,7 @@ import { DraftCopyBox } from "../components/DraftCopyBox";
 import { KnowledgeRecallCard } from "../components/KnowledgeRecallCard";
 import { ReflectionModal } from "../components/ReflectionModal";
 import { RolloverCard } from "../components/RolloverCard";
+import { ToastViewport, useToast } from "../components/Toast";
 import { WeeklyPlanCard } from "../components/WeeklyPlanCard";
 import { WorkspaceEvidenceModal } from "../components/WorkspaceEvidenceModal";
 import { useAppStore } from "../store/useAppStore";
@@ -131,6 +132,7 @@ export function AdminConsolePage() {
   const setNotifConnected = useAppStore((s) => s.setAdminNotifConnected);
   const clearAdminAuth = useAppStore((s) => s.clearAdminAuth);
   const [showUsersDrawer, setShowUsersDrawer] = useState(false);
+  const { toast, showToast, dismissToast } = useToast();
 
   const [inputText, setInputText] = useState("");
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
@@ -401,7 +403,7 @@ export function AdminConsolePage() {
     }
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      alert("当前浏览器环境不支持麦克风录音，请使用新版 Chrome / Edge / Safari。");
+      showToast("当前浏览器环境不支持麦克风录音，请使用新版 Chrome / Edge / Safari。", "warning");
       return;
     }
 
@@ -474,7 +476,7 @@ export function AdminConsolePage() {
       recorder.start();
       setIsRecording(true);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "无法访问麦克风，请检查浏览器权限。");
+      showToast(err instanceof Error ? err.message : "无法访问麦克风，请检查浏览器权限。", "error");
     }
   };
 
@@ -488,7 +490,7 @@ export function AdminConsolePage() {
         analyticsCard: analytics,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载智能分析失败");
+      showToast(err instanceof Error ? err.message : "加载智能分析失败", "error");
     }
   };
 
@@ -498,7 +500,7 @@ export function AdminConsolePage() {
       const report = await generateWeeklyReport(weekOffset);
       updateMessage(msgId, (m) => ({ ...m, weeklyReportCard: report }));
     } catch (err) {
-      alert(err instanceof Error ? err.message : "生成周报草稿失败");
+      showToast(err instanceof Error ? err.message : "生成周报草稿失败", "error");
     } finally {
       setReportBusyMsgId(null);
     }
@@ -519,7 +521,7 @@ export function AdminConsolePage() {
       }));
       queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "执行方案 A 失败");
+      showToast(err instanceof Error ? err.message : "执行方案 A 失败", "error");
     } finally {
       setPlanABusyDate(null);
     }
@@ -535,7 +537,7 @@ export function AdminConsolePage() {
         deviceProbe: probe,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "设备巡检失败");
+      showToast(err instanceof Error ? err.message : "设备巡检失败", "error");
     }
   };
 
@@ -550,7 +552,7 @@ export function AdminConsolePage() {
         content: res.message,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "启动失败");
+      showToast(err instanceof Error ? err.message : "启动失败", "error");
     } finally {
       setLaunchingSunlogin(false);
     }
@@ -566,7 +568,7 @@ export function AdminConsolePage() {
       await bindEventProbeAlias(ev.id, input.trim() || null);
       await queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "绑定失败");
+      showToast(err instanceof Error ? err.message : "绑定失败", "error");
     }
   };
 
@@ -575,9 +577,9 @@ export function AdminConsolePage() {
       const info = await fetchIcsSubscribeInfo();
       const fullUrl = buildPublicApiUrl(info.ics_path);
       await navigator.clipboard.writeText(fullUrl);
-      alert(`已复制手机日历订阅地址：\n${fullUrl}\n\n${info.note}`);
+      showToast(`已复制日历订阅地址（${info.note}）`, "success", 4500);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "复制日历订阅链接失败");
+      showToast(err instanceof Error ? err.message : "复制日历订阅链接失败", "error");
     }
   };
 
@@ -591,7 +593,7 @@ export function AdminConsolePage() {
         weeklyPlan: plan,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载周计划失败");
+      showToast(err instanceof Error ? err.message : "加载周计划失败", "error");
     }
   };
 
@@ -600,7 +602,7 @@ export function AdminConsolePage() {
       const plan = await fetchWeeklyPlan(newOffset);
       updateMessage(msgId, (m) => ({ ...m, weeklyPlan: plan }));
     } catch (err) {
-      alert(err instanceof Error ? err.message : "切换周计划失败");
+      showToast(err instanceof Error ? err.message : "切换周计划失败", "error");
     }
   };
 
@@ -615,7 +617,7 @@ export function AdminConsolePage() {
       updateMessage(msgId, (m) => ({ ...m, weeklyPlan: refreshed }));
       queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "核销完成失败");
+      showToast(err instanceof Error ? err.message : "核销完成失败", "error");
     }
   };
 
@@ -635,7 +637,7 @@ export function AdminConsolePage() {
         communicationDraft: draft,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "生成沟通草稿失败");
+      showToast(err instanceof Error ? err.message : "生成沟通草稿失败", "error");
     }
   };
 
@@ -651,7 +653,7 @@ export function AdminConsolePage() {
         briefingCard: briefing,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "生成会前简报失败");
+      showToast(err instanceof Error ? err.message : "生成会前简报失败", "error");
     } finally {
       setBriefingBusyId(null);
     }
@@ -676,7 +678,7 @@ export function AdminConsolePage() {
         content: `已将「${title}」的复盘感悟与实际耗时（${payload.actual_minutes ?? "未填"}m）存入知识库，后续提问或会前简报将自动召回。`,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "保存复盘失败");
+      showToast(err instanceof Error ? err.message : "保存复盘失败", "error");
     } finally {
       setReflectBusy(false);
     }
@@ -695,7 +697,7 @@ export function AdminConsolePage() {
         rolloverCard: rollover,
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载今日结转列表失败");
+      showToast(err instanceof Error ? err.message : "加载今日结转列表失败", "error");
     }
   };
 
@@ -721,7 +723,7 @@ export function AdminConsolePage() {
       });
       queryClient.invalidateQueries({ queryKey: ["admin-events"] });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "结转操作失败");
+      showToast(err instanceof Error ? err.message : "结转操作失败", "error");
     } finally {
       setRolloverBusyId(null);
     }
@@ -733,7 +735,7 @@ export function AdminConsolePage() {
       const history = await fetchEventLedger(eventId);
       setActiveLedger(history);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载账本历史失败");
+      showToast(err instanceof Error ? err.message : "加载账本历史失败", "error");
     } finally {
       setLedgerBusy(false);
     }
@@ -747,7 +749,7 @@ export function AdminConsolePage() {
       const history = await fetchEventLedger(eventId);
       setActiveLedger(history);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "回滚失败");
+      showToast(err instanceof Error ? err.message : "回滚失败", "error");
     } finally {
       setLedgerBusy(false);
     }
@@ -1473,6 +1475,7 @@ export function AdminConsolePage() {
         open={showUsersDrawer}
         onClose={() => setShowUsersDrawer(false)}
       />
+      <ToastViewport toast={toast} onDismiss={dismissToast} />
     </div>
   );
 }

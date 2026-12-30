@@ -22,9 +22,11 @@ export function WorkspaceEvidenceModal({ event, onClose }: WorkspaceEvidenceModa
   const [linkedRefs, setLinkedRefs] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [linkingRef, setLinkingRef] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = async (ev: EventRecord) => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const [feed, existing] = await Promise.all([
         fetchWorkspaceEvidence(7),
@@ -34,7 +36,7 @@ export function WorkspaceEvidenceModal({ event, onClose }: WorkspaceEvidenceModa
       setNotes(feed.notes);
       setLinkedRefs(new Set(existing.map((x) => `${x.source}:${x.ref_id}`)));
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载工作区改动失败");
+      setErrorMsg(err instanceof Error ? err.message : "加载工作区改动失败");
     } finally {
       setLoading(false);
     }
@@ -51,11 +53,12 @@ export function WorkspaceEvidenceModal({ event, onClose }: WorkspaceEvidenceModa
   const handleLink = async (item: WorkspaceEvidenceItem) => {
     const key = `${item.source}:${item.ref_id}`;
     setLinkingRef(key);
+    setErrorMsg(null);
     try {
       await linkWorkspaceEvidence(event.id, item);
       setLinkedRefs((prev) => new Set(prev).add(key));
     } catch (err) {
-      alert(err instanceof Error ? err.message : "关联证据失败");
+      setErrorMsg(err instanceof Error ? err.message : "关联证据失败");
     } finally {
       setLinkingRef(null);
     }
@@ -94,6 +97,11 @@ export function WorkspaceEvidenceModal({ event, onClose }: WorkspaceEvidenceModa
         </div>
 
         <div className="flex-1 space-y-2 overflow-y-auto p-4 text-xs">
+          {errorMsg && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+              {errorMsg}
+            </div>
+          )}
           {notes.length > 0 && (
             <div className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
               {notes.join("；")}
