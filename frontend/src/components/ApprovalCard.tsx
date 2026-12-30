@@ -20,11 +20,11 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
   const capacity = payload.capacity_proposal;
 
   const titleMap: Record<string, string> = {
-    time_conflict: "检测到日程时间冲突 · 请审批决策",
-    high_authority_guard: "Scope Guard 高权威权限门禁 · 需人工审批",
-    dag_cascade: "检测到因果依赖阻塞 · 下游任务预警",
-    capacity_overload: "个人带宽超载 (>100%) · 请选择方案 A 或 B",
-    device_action: "对端电脑敏感文件操作 · 需人工审批确认",
+    time_conflict: "检测到日程时间冲突 · 请确认处理",
+    high_authority_guard: "重要日程变更保护 · 需你确认",
+    dag_cascade: "检测到关联任务阻塞 · 后续提醒",
+    capacity_overload: "当日安排偏满 (>100%) · 请选择方案 A 或 B",
+    device_action: "电脑敏感文件操作 · 需你二次确认",
   };
 
   return (
@@ -158,7 +158,7 @@ export function ApprovalCard({ approval, busy, onDecide }: ApprovalCardProps) {
       {resolvedDecision ? (
         <div className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-medium text-emerald-800">
           <CheckCircle2 className="h-3.5 w-3.5" />
-          已审批提交：{resolvedDecision}
+          已确认处理
         </div>
       ) : (
         <div className="flex flex-wrap gap-1.5 pt-1">
