@@ -141,6 +141,8 @@ export function UserAppShell() {
   const { toast, showToast, dismissToast } = useToast();
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micIdleTimerRef = useRef<number | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartRef = useRef<number>(0);
   const cancelVoiceRef = useRef<boolean>(false);
@@ -165,11 +167,50 @@ export function UserAppShell() {
     }
   };
 
+  const releaseMicStream = () => {
+    if (micIdleTimerRef.current !== null) {
+      window.clearTimeout(micIdleTimerRef.current);
+      micIdleTimerRef.current = null;
+    }
+    const existing = micStreamRef.current;
+    micStreamRef.current = null;
+    if (existing) {
+      existing.getTracks().forEach((t) => t.stop());
+    }
+  };
+
+  const scheduleMicIdleRelease = () => {
+    if (micIdleTimerRef.current !== null) {
+      window.clearTimeout(micIdleTimerRef.current);
+    }
+    // 语音模式下保留已授权音轨避免每句话都重新弹窗；闲置 3 分钟后自动释放省电护隐私
+    micIdleTimerRef.current = window.setTimeout(() => {
+      micIdleTimerRef.current = null;
+      releaseMicStream();
+    }, 180_000);
+  };
+
+  const acquireMicStream = async (): Promise<MediaStream> => {
+    const existing = micStreamRef.current;
+    if (existing && existing.getAudioTracks().some((t) => t.readyState === "live")) {
+      scheduleMicIdleRelease();
+      return existing;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micStreamRef.current = stream;
+    scheduleMicIdleRelease();
+    return stream;
+  };
+
+  const MIC_GUIDE_TEXT =
+    "要永久免授权：iPhone 在 Safari 打开本站点地址栏左侧「AA/设置 → 网站设置 → 麦克风」设为允许；安卓点地址栏图标 → 权限 → 麦克风设为允许。";
+
   // 切换账号或退出登录时彻底清空所有租户本地状态与进行中的流式请求，防止跨用户串数据
   useEffect(() => {
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
     stopVoicePolling();
+    releaseMicStream();
     setWeeklyReport(null);
     setOauthNotice(null);
     setReflectTarget(null);
@@ -214,6 +255,7 @@ export function UserAppShell() {
   useEffect(() => {
     return () => {
       stopVoicePolling();
+      releaseMicStream();
     };
   }, []);
 
@@ -560,6 +602,8 @@ export function UserAppShell() {
     const onVisible = () => {
       if (document.visibilityState === "hidden") {
         hiddenAt = Date.now();
+        // 切后台立刻释放麦克风流，避免系统顶栏长期亮麦灯与耗电
+        releaseMicStream();
         return;
       }
       if (document.visibilityState === "visible") {
@@ -620,6 +664,30 @@ export function UserAppShell() {
     }
   };
 
+  const handlePrepareVoiceMode = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      showToast("当前浏览器不支持录音，请使用新版 Chrome / Edge / Safari。", "warning");
+      return;
+    }
+    try {
+      if (navigator.permissions?.query) {
+        const st = await navigator.permissions
+          .query({ name: "microphone" as PermissionName })
+          .catch(() => null);
+        if (st?.state === "denied") {
+          showToast(`麦克风权限已被关闭。${MIC_GUIDE_TEXT}`, "error", 7000);
+          return;
+        }
+      }
+      const stream = await acquireMicStream();
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+      });
+    } catch {
+      showToast(`未能提前授权麦克风。${MIC_GUIDE_TEXT}`, "warning", 7000);
+    }
+  };
+
   const handleStartVoiceRecord = async () => {
     if (isRecording) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -631,11 +699,16 @@ export function UserAppShell() {
     setRecordingSeconds(0);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await acquireMicStream();
       if (!wantRecordRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
         return;
       }
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = true;
+      });
 
       let recorder: MediaRecorder;
       try {
@@ -651,7 +724,11 @@ export function UserAppShell() {
       };
 
       recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
+        // 仅静音并保留流，避免同一语音会话每句话都重新弹出授权确认
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
+        scheduleMicIdleRelease();
         clearRecordTimer();
         setIsRecording(false);
         setRecordingSeconds(0);
@@ -720,7 +797,7 @@ export function UserAppShell() {
     } catch {
       wantRecordRef.current = false;
       setIsRecording(false);
-      showToast("无法访问麦克风，请检查浏览器权限。", "error");
+      showToast(`无法访问麦克风。${MIC_GUIDE_TEXT}`, "error", 7000);
     }
   };
 
@@ -1057,6 +1134,8 @@ export function UserAppShell() {
               onSendText={handleSendText}
               onStartVoiceRecord={handleStartVoiceRecord}
               onStopVoiceRecord={handleStopVoiceRecord}
+              onPrepareVoiceMode={handlePrepareVoiceMode}
+              onReleaseVoiceMode={releaseMicStream}
               onPlayVoice={handlePlayVoice}
               onRetryVoice={handleRetryVoice}
               onOpenRollover={handleOpenRollover}

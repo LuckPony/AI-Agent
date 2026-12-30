@@ -162,6 +162,8 @@ interface UserChatTabProps {
   onSendText: (text: string, image: File | null, previewUrl: string | null) => void;
   onStartVoiceRecord: () => void;
   onStopVoiceRecord: (cancelled: boolean) => void;
+  onPrepareVoiceMode?: () => void;
+  onReleaseVoiceMode?: () => void;
   onPlayVoice: (msgId: string, audioUrl?: string) => void;
   onRetryVoice?: (msgId: string) => void;
   onOpenRollover: () => void;
@@ -189,6 +191,8 @@ export function UserChatTab({
   onSendText,
   onStartVoiceRecord,
   onStopVoiceRecord,
+  onPrepareVoiceMode,
+  onReleaseVoiceMode,
   onPlayVoice,
   onRetryVoice,
   onOpenRollover,
@@ -902,7 +906,15 @@ export function UserChatTab({
           {/* 切换文字输入 / 按住说话模式 */}
           <button
             type="button"
-            onClick={() => setVoiceInputMode((v) => !v)}
+            onClick={() => {
+              const next = !voiceInputMode;
+              setVoiceInputMode(next);
+              if (next) {
+                onPrepareVoiceMode?.();
+              } else {
+                onReleaseVoiceMode?.();
+              }
+            }}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] transition hover:bg-slate-100"
             title={voiceInputMode ? "切换键盘输入" : "切换语音说话"}
           >
