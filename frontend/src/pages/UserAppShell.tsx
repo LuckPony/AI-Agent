@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BarChart3, CalendarDays, MessageCircle, User } from "lucide-react";
+import { BarChart3, CalendarDays, Loader2, MessageCircle, User } from "lucide-react";
 import {
   applyCapacityPlanA,
   applyRolloverAction,
@@ -24,6 +24,7 @@ import {
 } from "../api/chat";
 import { LoginView } from "../components/LoginView";
 import { ReflectionModal } from "../components/ReflectionModal";
+import { ToastViewport, useToast } from "../components/Toast";
 import { extractIcsToken } from "../api/config";
 import { ensureWebPushSubscribed } from "../lib/webPush";
 import { useAppStore } from "../store/useAppStore";
@@ -38,10 +39,17 @@ import type {
   RolloverPayload,
   WeeklyReportResponse,
 } from "../types";
-import { UserAnalyticsTab } from "./user/UserAnalyticsTab";
 import { UserChatTab } from "./user/UserChatTab";
-import { UserProfileTab } from "./user/UserProfileTab";
-import { UserWeeklyTab } from "./user/UserWeeklyTab";
+
+const UserWeeklyTab = lazy(() =>
+  import("./user/UserWeeklyTab").then((m) => ({ default: m.UserWeeklyTab }))
+);
+const UserAnalyticsTab = lazy(() =>
+  import("./user/UserAnalyticsTab").then((m) => ({ default: m.UserAnalyticsTab }))
+);
+const UserProfileTab = lazy(() =>
+  import("./user/UserProfileTab").then((m) => ({ default: m.UserProfileTab }))
+);
 
 type UserTabKey = "chat" | "weekly" | "analytics" | "profile";
 
@@ -130,6 +138,7 @@ export function UserAppShell() {
   const [launchingSunlogin, setLaunchingSunlogin] = useState(false);
   const [reflectTarget, setReflectTarget] = useState<EventRecord | null>(null);
   const [reflectBusy, setReflectBusy] = useState(false);
+  const { toast, showToast, dismissToast } = useToast();
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -143,6 +152,7 @@ export function UserAppShell() {
   const handledVoiceJobsRef = useRef<Set<string>>(new Set());
   const voicePollInFlightRef = useRef<Set<string>>(new Set());
   const voicePollTimerRef = useRef<number | null>(null);
+  const failedVoiceBlobsRef = useRef<Map<string, { blob: Blob; filename: string }>>(new Map());
   const pendingVoiceResultsRef = useRef<
     Map<string, { status: string; transcript: string; errorMessage: string }>
   >(new Map());
@@ -171,8 +181,35 @@ export function UserAppShell() {
     voiceJobStartedAtRef.current.clear();
     handledVoiceJobsRef.current.clear();
     voicePollInFlightRef.current.clear();
+    failedVoiceBlobsRef.current.clear();
     pendingVoiceResultsRef.current.clear();
-  }, [token, username]);
+
+    // 页面刷新或 iOS 后台重启后，自动恢复未完成语音转写任务的轮询
+    const savedMsgs = useAppStore.getState().messages;
+    let hasRestoredPending = false;
+    for (const msg of savedMsgs) {
+      if (msg.voiceNote?.status !== "processing") continue;
+      const jobId = msg.voiceNote.jobId;
+      if (jobId) {
+        if (!handledVoiceJobsRef.current.has(jobId)) {
+          voiceJobToMsgRef.current.set(jobId, msg.id);
+          voiceJobStartedAtRef.current.set(jobId, Date.now());
+          hasRestoredPending = true;
+        }
+      } else {
+        updateMessage(msg.id, (m) => ({
+          ...m,
+          voiceNote: m.voiceNote
+            ? { ...m.voiceNote, status: "failed", error: "页面刷新前语音未上传完成，请重试或改用文字" }
+            : null,
+        }));
+      }
+    }
+    if (hasRestoredPending) {
+      ensureVoicePolling();
+      void syncPendingVoiceJobsRef.current();
+    }
+  }, [token, username, updateMessage]);
 
   useEffect(() => {
     return () => {
@@ -374,6 +411,7 @@ export function UserAppShell() {
     }
 
     if (status === "completed" && transcript) {
+      failedVoiceBlobsRef.current.delete(msgId);
       updateMessage(msgId, (m) => ({
         ...m,
         content: transcript,
@@ -585,7 +623,7 @@ export function UserAppShell() {
   const handleStartVoiceRecord = async () => {
     if (isRecording) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      alert("当前浏览器不支持录音，请使用新版 Chrome / Edge / Safari。");
+      showToast("当前浏览器不支持录音，请使用新版 Chrome / Edge / Safari。", "warning");
       return;
     }
     wantRecordRef.current = true;
@@ -631,6 +669,7 @@ export function UserAppShell() {
         const durationSeconds = Math.max(1, Math.round(elapsedMs / 1000));
         const audioUrl = URL.createObjectURL(audioBlob);
         const voiceMsgId = crypto.randomUUID();
+        failedVoiceBlobsRef.current.set(voiceMsgId, { blob: audioBlob, filename });
         addMessage({
           id: voiceMsgId,
           role: "user",
@@ -681,7 +720,53 @@ export function UserAppShell() {
     } catch {
       wantRecordRef.current = false;
       setIsRecording(false);
-      alert("无法访问麦克风，请检查浏览器权限。");
+      showToast("无法访问麦克风，请检查浏览器权限。", "error");
+    }
+  };
+
+  const handleRetryVoice = async (voiceMsgId: string) => {
+    const cached = failedVoiceBlobsRef.current.get(voiceMsgId);
+    if (!cached) {
+      showToast("原录音已过期，请重新按住说话或改用文字输入。", "warning");
+      return;
+    }
+    updateMessage(voiceMsgId, (m) => ({
+      ...m,
+      voiceNote: m.voiceNote
+        ? { ...m.voiceNote, status: "processing", error: undefined }
+        : null,
+    }));
+    try {
+      const job = await uploadVoiceNote(cached.blob, cached.filename, "chat");
+      voiceJobToMsgRef.current.set(job.id, voiceMsgId);
+      voiceJobStartedAtRef.current.set(job.id, Date.now());
+      updateMessage(voiceMsgId, (m) => ({
+        ...m,
+        voiceNote: m.voiceNote ? { ...m.voiceNote, jobId: job.id } : null,
+      }));
+      const early = pendingVoiceResultsRef.current.get(job.id);
+      if (early) {
+        pendingVoiceResultsRef.current.delete(job.id);
+        applyVoiceTranscriptRef.current(
+          job.id,
+          early.status,
+          early.transcript,
+          early.errorMessage
+        );
+      } else {
+        ensureVoicePolling();
+      }
+    } catch (err) {
+      updateMessage(voiceMsgId, (m) => ({
+        ...m,
+        voiceNote: m.voiceNote
+          ? {
+              ...m.voiceNote,
+              status: "failed",
+              error: err instanceof Error ? err.message : "语音发送失败",
+            }
+          : null,
+      }));
     }
   };
 
@@ -771,7 +856,7 @@ export function UserAppShell() {
       });
       setActiveTab("chat");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "加载提醒失败");
+      showToast(err instanceof Error ? err.message : "加载提醒失败", "error");
     }
   };
 
@@ -883,7 +968,7 @@ export function UserAppShell() {
       addMessage({ id: crypto.randomUUID(), role: "assistant", content: res.message });
       setActiveTab("chat");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "未能打开远程协助应用");
+      showToast(err instanceof Error ? err.message : "未能打开远程协助应用", "error");
     } finally {
       setLaunchingSunlogin(false);
     }
@@ -973,6 +1058,7 @@ export function UserAppShell() {
               onStartVoiceRecord={handleStartVoiceRecord}
               onStopVoiceRecord={handleStopVoiceRecord}
               onPlayVoice={handlePlayVoice}
+              onRetryVoice={handleRetryVoice}
               onOpenRollover={handleOpenRollover}
               onApprovalDecision={handleApprovalDecision}
               onRolloverAction={handleRolloverAction}
@@ -985,60 +1071,84 @@ export function UserAppShell() {
           )}
 
           {activeTab === "weekly" && (
-            <UserWeeklyTab
-              plan={weeklyPlan}
-              monthlyCalendar={monthlyCalendar}
-              monthlyLoading={monthlyLoading}
-              monthCursor={monthCursor}
-              dailyCapacityMinutes={profile?.daily_capacity_minutes ?? 480}
-              weekOffset={weekOffset}
-              onChangeWeek={setWeekOffset}
-              onChangeMonth={(year, month) => setMonthCursor({ year, month })}
-              onAddEventViaChat={() => setActiveTab("chat")}
-              onCompleteEvent={handleCompleteEvent}
-              onOpenBriefing={handleOpenBriefing}
-              onOpenReflection={setReflectTarget}
-              onDraftForEvent={handleDraftForEvent}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin text-[#2563EB]" />
+                </div>
+              }
+            >
+              <UserWeeklyTab
+                plan={weeklyPlan}
+                monthlyCalendar={monthlyCalendar}
+                monthlyLoading={monthlyLoading}
+                monthCursor={monthCursor}
+                dailyCapacityMinutes={profile?.daily_capacity_minutes ?? 480}
+                weekOffset={weekOffset}
+                onChangeWeek={setWeekOffset}
+                onChangeMonth={(year, month) => setMonthCursor({ year, month })}
+                onAddEventViaChat={() => setActiveTab("chat")}
+                onCompleteEvent={handleCompleteEvent}
+                onOpenBriefing={handleOpenBriefing}
+                onOpenReflection={setReflectTarget}
+                onDraftForEvent={handleDraftForEvent}
+              />
+            </Suspense>
           )}
 
           {activeTab === "analytics" && (
-            <UserAnalyticsTab
-              username={username}
-              events={events}
-              analytics={analytics}
-              report={weeklyReport}
-              weekOffset={analyticsWeekOffset}
-              loadingReport={loadingReport}
-              applyingPlanA={applyingPlanA}
-              onChangeWeek={(offset) => {
-                setAnalyticsWeekOffset(offset);
-                setWeeklyReport(null);
-              }}
-              onGenerateReport={handleGenerateTabReport}
-              onApplyPlanA={handleApplyTabPlanA}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin text-[#2563EB]" />
+                </div>
+              }
+            >
+              <UserAnalyticsTab
+                username={username}
+                events={events}
+                analytics={analytics}
+                report={weeklyReport}
+                weekOffset={analyticsWeekOffset}
+                loadingReport={loadingReport}
+                applyingPlanA={applyingPlanA}
+                onChangeWeek={(offset) => {
+                  setAnalyticsWeekOffset(offset);
+                  setWeeklyReport(null);
+                }}
+                onGenerateReport={handleGenerateTabReport}
+                onApplyPlanA={handleApplyTabPlanA}
+              />
+            </Suspense>
           )}
 
           {activeTab === "profile" && (
-            <UserProfileTab
-              profile={profile}
-              events={events}
-              oauthNotice={oauthNotice}
-              onDismissOauthNotice={() => setOauthNotice(null)}
-              onRefreshProfile={() => refetchProfile()}
-              onSavePreferences={async (payload) => {
-                await updateUserProfile(payload);
-                await refetchProfile();
-                queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
-              }}
-              onLaunchSunlogin={handleLaunchSunlogin}
-              onOpenReflection={setReflectTarget}
-              onLogout={() => {
-                queryClient.clear();
-                clearAuth();
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin text-[#2563EB]" />
+                </div>
+              }
+            >
+              <UserProfileTab
+                profile={profile}
+                events={events}
+                oauthNotice={oauthNotice}
+                onDismissOauthNotice={() => setOauthNotice(null)}
+                onRefreshProfile={() => refetchProfile()}
+                onSavePreferences={async (payload) => {
+                  await updateUserProfile(payload);
+                  await refetchProfile();
+                  queryClient.invalidateQueries({ queryKey: ["weekly-analytics"] });
+                }}
+                onLaunchSunlogin={handleLaunchSunlogin}
+                onOpenReflection={setReflectTarget}
+                onLogout={() => {
+                  queryClient.clear();
+                  clearAuth();
+                }}
+              />
+            </Suspense>
           )}
         </div>
 
@@ -1074,6 +1184,7 @@ export function UserAppShell() {
           onSubmit={handleSubmitReflection}
           onClose={() => setReflectTarget(null)}
         />
+        <ToastViewport toast={toast} onDismiss={dismissToast} />
       </div>
     </div>
   );

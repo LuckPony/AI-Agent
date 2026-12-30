@@ -1,9 +1,25 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { PwaUpdateBanner } from "./components/PwaUpdateBanner";
-import { AdminConsolePage } from "./pages/AdminConsolePage";
-import { DesktopSetupPage } from "./pages/DesktopSetupPage";
-import { DevicePairPage } from "./pages/DevicePairPage";
 import { UserAppShell } from "./pages/UserAppShell";
+
+const AdminConsolePage = lazy(() =>
+  import("./pages/AdminConsolePage").then((m) => ({ default: m.AdminConsolePage }))
+);
+const DevicePairPage = lazy(() =>
+  import("./pages/DevicePairPage").then((m) => ({ default: m.DevicePairPage }))
+);
+const DesktopSetupPage = lazy(() =>
+  import("./pages/DesktopSetupPage").then((m) => ({ default: m.DesktopSetupPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] text-slate-500">
+      <Loader2 className="h-5 w-5 animate-spin text-[#2563EB]" />
+    </div>
+  );
+}
 
 export default function App() {
   const [pathname, setPathname] = useState<string>(window.location.pathname);
@@ -20,11 +36,23 @@ export default function App() {
 
   let content = <UserAppShell />;
   if (pathname.startsWith("/admin")) {
-    content = <AdminConsolePage />;
+    content = (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminConsolePage />
+      </Suspense>
+    );
   } else if (pathname.startsWith("/pair")) {
-    content = <DevicePairPage />;
+    content = (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <DevicePairPage />
+      </Suspense>
+    );
   } else if (pathname.startsWith("/setup/desktop")) {
-    content = <DesktopSetupPage />;
+    content = (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <DesktopSetupPage />
+      </Suspense>
+    );
   }
 
   return (
