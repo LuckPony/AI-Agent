@@ -205,12 +205,41 @@ export function UserChatTab({
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [showPwaGuide, setShowPwaGuide] = useState(false);
+  const [voiceNowMs, setVoiceNowMs] = useState(() => Date.now());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const pointerStartYRef = useRef<number>(0);
   const cancellingRef = useRef<boolean>(false);
   const holdingRef = useRef<boolean>(false);
+  const voiceStartTimesRef = useRef<Map<string, number>>(new Map());
+
+  const hasProcessingVoice = messages.some((m) => m.voiceNote?.status === "processing");
+
+  useEffect(() => {
+    const activeIds = new Set<string>();
+    const now = Date.now();
+    for (const m of messages) {
+      if (m.voiceNote?.status === "processing") {
+        activeIds.add(m.id);
+        if (!voiceStartTimesRef.current.has(m.id)) {
+          voiceStartTimesRef.current.set(m.id, now);
+        }
+      }
+    }
+    for (const id of Array.from(voiceStartTimesRef.current.keys())) {
+      if (!activeIds.has(id)) {
+        voiceStartTimesRef.current.delete(id);
+      }
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    if (!hasProcessingVoice) return;
+    setVoiceNowMs(Date.now());
+    const timer = window.setInterval(() => setVoiceNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasProcessingVoice]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -413,10 +442,19 @@ export function UserChatTab({
                 </div>
                 <div className="max-w-[82%] rounded-2xl border border-slate-200/80 bg-white/95 px-3.5 py-2 text-xs text-[#111827] shadow-sm">
                   {voice.status === "processing" ? (
-                    <span className="inline-flex items-center gap-1.5 text-[#6B7280]">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      处理中...
-                    </span>
+                    (() => {
+                      const startedAt = voiceStartTimesRef.current.get(msg.id) ?? voiceNowMs;
+                      const elapsedSec = Math.max(0, Math.floor((voiceNowMs - startedAt) / 1000));
+                      return (
+                        <span className="inline-flex items-center gap-1.5 text-[#6B7280]">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>
+                            {elapsedSec > 0 ? `转写中 ${elapsedSec}s...` : "转写中..."}
+                            {elapsedSec >= 8 ? "（语音服务响应稍慢）" : ""}
+                          </span>
+                        </span>
+                      );
+                    })()
                   ) : voice.status === "failed" ? (
                     <span className="text-[#F43F5E]">{voice.error || "语音识别失败"}</span>
                   ) : (
